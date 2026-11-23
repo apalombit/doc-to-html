@@ -55,7 +55,7 @@ As spec 0026's part two:
 | 0 | this spec, issue #50, branch `causes` | done 2026-11-23 |
 | 1 | **prove first**: `tools/replay_run.py tests/frozen/s14-result` 21 of 21, `mypy src/` | both hold — done 2026-11-23: 21 of 21 byte-identical, 0 asked differently; `mypy src/` clean |
 | 2 | **cause 1**, measured first, offline over the dev pool's regions: the parts where a gap across runs through every column while the order goes down a column, and how many of them are two columns of running text; then decide whether the order may lose to such a gap | the two numbers here; the rule judged by eye, none worse — done 2026-11-23: 144 parts on 96 pages, 20 of them running text; the order loses only to rows of items; 6 pages touched, 5 better, none worse (outcome below) |
-| 3 | causes 2, 3, 4, 6, 7, 8, one at a time | each mended or recorded as not found or dropped |
+| 3 | causes 2, 3, 4, 6, 7, 8, one at a time | each mended or recorded as not found or dropped — cause 2 reproduced on dev, its guard dropped for now (outcome below) |
 | 4 | cause 5, sizes in prose | likewise |
 | 5 | **stop for his call** before any panel run; when he names it, `tools/batch.py M3-D2-L3 --arm d2 --pages l3` (about 25 minutes), judged by eye against `M2-D2-L3` | his call |
 
@@ -140,4 +140,62 @@ of items cut into rows; two columns of paragraphs sharing one gap stay
 columns; a row of items no grid; a field grid under a heading still a
 grid), each failing without its rule. c0456 itself is a panel page and
 is not drawn: the panel run will say whether it is reached.
+
+## Outcome — cause 2, a grid read across items, 2026-11-23: dropped for now
+
+**Reproduced on dev.** At today's code (with cause 1) the skeleton makes
+**58 grids on 43 dev pages**; all were read by the reader in its table
+mode (`Y0`) and each table set against its grid. Most are forms' fields
+and read as a cell per field. **On 5 the reader wrote one row, a whole
+item in each cell**: c0543's three price cards, c0285's two metric
+cards, and the name and role blocks of c0347, c0350 and c0518. Drawn as
+one table, the items lose their own looks: c0543's cards their white
+and orange fills and their prices' size, c0285's `1,284` and `+9
+points` drawn at the cells' size, c0347's `Dr Miriam Clegg` joined to
+her title on one line. A grid across items is not always a loss:
+c0191's three titled panels, read as one 8 × 8 table, are nearer the
+page than their fragments (without it the Deductions panel falls under
+Employee, 1.33 of the height).
+
+**Tried: a grid read as one row of whole items keeps its fragments**
+(`with_grids`, the guard refusing exactly those 5 on dev). By eye,
+`tools/d2.py Y1 --previous Y0`:
+
+| page | the table (before) | the fragments (after) | |
+|---|---|---|---|
+| c0285 | `1,284`, `+9 points` at the cells' size | set large in their cards | **better** |
+| c0347 | `Dr Miriam Clegg Consultant` on one line; `ROUTINE REFERRAL Date:24 October` on one | the name bold over its title; `ROUTINE REFERRAL` in its frame, the date set right | **better** |
+| c0350 | `For the Provider` bold | regular, as printed; `Mei Duarte` centred (minor) | **better** |
+| c0543 | the three cards one plain table, their fills lost, `$19 /mo` at body size | the fills, the prices and the buttons back; but the headline drawn at the house size | mixed |
+| c0518 | the signatures as plain text, no signature lines | the lines back; but `Kwame Hughes`'s signature a 6 px speck, a printed name's bold lost | **worse** |
+
+**Dropped** (none worse is the bar): the guard is right about the
+items, but the fragments it keeps are measured worse than the table
+draws them, on two pages, and both faults are the measuring's:
+- **c0543's headline**: `style.title_sizes` keeps a Title's size only up
+  to `LARGEST_EM` (4.0 of the body). With the table, the page's body
+  glyph made the headline 3.92; with the cards' many small lines it
+  falls just under that, the headline measures above 4.0, and it is
+  drawn at the house size. A measure moving when the page is regrouped:
+  cause 6's kind.
+- **c0518's signature**: a script line measured at 0.5 of the body.
+
+**What would have to become true** for the guard to return: a Title
+over `LARGEST_EM` by a measure that does not move with the grouping, and
+a script line measured at its size. Re-try it when cause 6 or cause 5
+moves either. As it was built, in `parser_first`, `with_grids` skipping
+a grid where `_side_by_side(content, words)` holds (`words` its
+fragments' words, pictures left out):
+
+```python
+def _side_by_side(content: str, blocks: Sequence[Counter[str]]) -> bool:
+    rows = [re.split(r"<t[dh]\b", row)[1:] for row in re.split(r"<tr\b", content)[1:]]
+    rows = [cells for cells in rows if cells]
+    if len(rows) != 1 or len(rows[0]) < 2:
+        return False
+    return all(sum(1 for words in blocks if words and not words - _words(cell)) >= 2
+               for cell in rows[0])
+``` Whether it reaches the panel's
+c0476 is unknown: c0476's grid is said to join three dishes, which
+need not be one row.
 
