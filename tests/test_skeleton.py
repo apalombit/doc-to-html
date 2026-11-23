@@ -62,6 +62,61 @@ class TestTheOrderChoosesTheCut:
         assert parts(root, "grid") == [(0, 1, 2, 3, 4, 5)]
 
 
+def item(first: int, left: float, tops: list[float]) -> list[Region]:
+    """One block a line, each 20 px tall, at these tops, in a lane 400 px wide."""
+    return [block(first + n, (left, top, left + 0.4, top + 0.02)) for n, top in enumerate(tops)]
+
+
+class TestRowsOfItems:
+    """Spec 0027, cause 1: a grid of items no box is drawn round, read
+    column by column, is rows of items; nothing else is."""
+
+    def test_rows_of_items_read_column_by_column_are_rows(self) -> None:
+        # c0384: four questions, two a row, 60 px between the rows and 15 px
+        # at most inside a question; read 1, 3, then 2, 4.
+        first, third = [0.10, 0.135, 0.165, 0.19], [0.27, 0.305, 0.335, 0.36]
+        regions = (item(0, 0.05, first) + item(4, 0.05, third)
+                   + item(8, 0.55, first[:2]) + item(10, 0.55, third[:2]))
+        root = skeleton(regions)
+        assert parts(root, "columns") == [(0, 1, 2, 3, 8, 9), (4, 5, 6, 7, 10, 11)]
+        assert all(p.items for p in root.walk() if p.kind == "columns")
+
+    def test_two_columns_of_paragraphs_sharing_one_gap_stay_columns(self) -> None:
+        # Each column's paragraphs 10 px apart; one of those gaps runs
+        # through both columns by chance, no wider than the rest.
+        text = "one\ntwo\nthree"
+        left = [(0.10, 0.15), (0.16, 0.21), (0.22, 0.27), (0.28, 0.33),
+                (0.34, 0.39), (0.40, 0.45), (0.46, 0.51), (0.52, 0.57)]
+        right = [(0.10, 0.19), (0.20, 0.26), (0.27, 0.33), (0.34, 0.38),
+                 (0.39, 0.44), (0.45, 0.50), (0.51, 0.57)]
+        regions = [block(0, (0.05, 0.03, 0.95, 0.05))]
+        regions += [block(1 + n, (0.05, t, 0.48, b), content=text) for n, (t, b) in enumerate(left)]
+        regions += [block(9 + n, (0.52, t, 0.95, b), content=text) for n, (t, b) in enumerate(right)]
+        root = skeleton(regions)
+        assert tuple(range(1, 16)) in parts(root, "columns")
+        assert not any(p.items for p in root.walk())
+
+    def test_a_row_of_items_is_never_a_grid(self) -> None:
+        # c0585: four cards, two a row, their lines level across the row;
+        # read column by column. Each row of two cards is not a table.
+        first, third = [0.10, 0.13, 0.16, 0.19], [0.27, 0.30, 0.33, 0.36]
+        regions = (item(0, 0.05, first) + item(4, 0.05, third)
+                   + item(8, 0.55, first) + item(12, 0.55, third))
+        root = skeleton(regions)
+        assert parts(root, "columns") == [(0, 1, 2, 3, 8, 9, 10, 11),
+                                          (4, 5, 6, 7, 12, 13, 14, 15)]
+        assert not parts(root, "grid")
+
+    def test_a_grid_of_fields_under_a_heading_stays_a_grid(self) -> None:
+        # c0493: two rows of two fields, a label over its value, read
+        # column by column: a field's size, so a form's grid, not items.
+        regions = [block(0, (0.05, 0.03, 0.95, 0.05))]
+        regions += item(1, 0.05, [0.10, 0.125, 0.175, 0.20]) + item(5, 0.55, [0.10, 0.125,
+                                                                              0.175, 0.20])
+        root = skeleton(regions)
+        assert parts(root, "grid") == [(1, 2, 3, 4, 5, 6, 7, 8)]
+
+
 class TestDrawnBoxes:
     def test_a_box_drawn_round_two_blocks_is_one_part(self) -> None:
         regions = [block(0, (0.05, 0.1, 0.45, 0.3)),

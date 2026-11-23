@@ -28,7 +28,10 @@ At each part:
    rows of label | value read across are never cut into a column of
    labels and a column of values. A cut across is taken even against the
    order: the parser errs locally on 91 of 228 dev pages (spec 0025,
-   step 1), and a gap across is the page's.
+   step 1), and a gap across is the page's. **And a cut across beats the
+   order where the part is rows of items** read column by column, each
+   row set apart wider than anything inside an item (`_rows_of_items`,
+   spec 0027): a grid of cards no box is drawn round.
 4. **The roles bind.** At the page, `header` and `number` blocks above
    every other block are its top row and `footer` and `number` blocks
    below every other its bottom row, unless a drawn box holds them with the body; a
@@ -71,6 +74,11 @@ GRID_CELL = 3
 """The most blocks a cell of a grid holds: a field's number, its label
 and its value."""
 
+ITEM_GAP = 0.5
+"""How much wider, in lines, the gap between two rows of items stands than
+any gap inside an item; and how near, in lines, the items of one row start
+(spec 0027, cause 1)."""
+
 CAPTIONED = frozenset({"image", "chart", "table", "header_image", "footer_image"})
 """What a `figure_title` captions."""
 
@@ -91,6 +99,8 @@ class Part:
     children: list[Part] = field(default_factory=list)
     drawn: BBox | None = None
     note: str = ""
+    items: bool = False
+    """A row of items (`_Cutter._rows_of_items`): never a grid."""
 
     def walk(self) -> list[Part]:
         out = [self]
@@ -101,7 +111,8 @@ class Part:
     def describe(self, depth: int = 0) -> str:
         b = self.box
         line = (f"{'  ' * depth}{self.kind} ({b.left:.2f},{b.top:.2f},{b.right:.2f},"
-                f"{b.bottom:.2f}) {list(self.blocks)}" + (f"  [{self.note}]" if self.note else ""))
+                f"{b.bottom:.2f}) {list(self.blocks)}" + (f"  [{self.note}]" if self.note else "")
+                + ("  [items]" if self.items else ""))
         return "\n".join([line] + [c.describe(depth + 1) for c in self.children])
 
 
@@ -374,6 +385,56 @@ class _Cutter:
         x = (unit.box.left + unit.box.right) / 2
         return x < (_union([u.box for u in second]).left)
 
+    def _rows_of_items(self, units: Sequence[_Unit], cuts: Sequence[_Cut]) -> _Cut | None:
+        """The widest gap across, where the part is rows of items read
+        column by column — spec 0027, cause 1. c0384's four questions, two
+        a row, no box drawn round them: the parser reads 1 and 3, then 2
+        and 4, so the cut down set nothing against the order and won, each
+        column was drawn as a lane of its own, and the second row was
+        staggered. A gap two columns of text share by chance must never be
+        taken while the gutter between them stands (spec 0025, step 1), so
+        the gap across wins only where the part is cut, at every gap across
+        within `ITEM_GAP` of the widest and at every gutter, into cells
+        that are each an item:
+        - every cell holds two blocks or more: never a lone heading, label
+          or value torn from what it heads; and one holds more than a
+          field's `GRID_CELL`: cells all of a field's size are a form's
+          grid, read column by column as `_grids` reads them (c0493's
+          dates under their labels);
+        - every gap across inside a cell is `ITEM_GAP` narrower than the
+          narrowest gap between rows, as the page sets its items apart;
+        - each row's cells start within `ITEM_GAP` of each other."""
+        across = [c for c in cuts if c.across]
+        down = [c for c in cuts if not c.across and not c.lifted]
+        if not across or not down:
+            return None
+        slack = ITEM_GAP * self.line
+        widest = max(across, key=lambda c: c.gap)
+        rows = [c for c in across if c.gap >= widest.gap - slack]
+        tops = sorted(min(u.box.top for u in c.second) for c in rows)
+        lefts = sorted(min(u.box.left for u in c.second) for c in down)
+        cells: dict[tuple[int, int], list[_Unit]] = {}
+        for unit in units:
+            row = sum(1 for y in tops if unit.box.top >= y)
+            column = sum(1 for x in lefts if unit.box.left >= x)
+            cells.setdefault((row, column), []).append(unit)
+        if len(cells) != (len(tops) + 1) * (len(lefts) + 1):
+            return None
+        sizes = [sum(len(u.blocks) for u in cell) for cell in cells.values()]
+        if min(sizes) < 2 or max(sizes) <= GRID_CELL:
+            return None
+        inner = max(((end - start) * self.height for cell in cells.values()
+                     for start, end in _gaps([(u.box.top, u.box.bottom) for u in cell])),
+                    default=0.0)
+        if inner > min(c.gap for c in rows) - slack:
+            return None
+        for row in range(len(tops) + 1):
+            starts = [min(u.box.top for u in cells[(row, column)])
+                      for column in range(len(lefts) + 1)]
+            if (max(starts) - min(starts)) * self.height > slack:
+                return None
+        return widest
+
     def _parts_captions(self, cut: _Cut) -> bool:
         """Whether a cut down sets a caption in another column than its figure."""
         if cut.across:
@@ -406,10 +467,15 @@ class _Cutter:
             if not cut.across and cut.against > position:
                 refused.append(f"down against the order ({cut.against} > {position})")
                 continue
+            items = None if cut.across else self._rows_of_items(units, cuts)
+            cut = items or cut
             kind = "rows" if cut.across else "columns"
             children = []
             for side in (cut.first, cut.second):
                 child = self.part(side)
+                # Each row of items, cut down into its items, is no grid:
+                # c0187's two tables, each under its title, are not one.
+                child.items = child.items or (items is not None and child.kind == "columns")
                 children += child.children if child.kind == kind and not child.note else [child]
             note = f"lifted {list(cut.lifted)}" if cut.lifted else ""
             return Part(kind, box, blocks, children, note=note)
@@ -436,7 +502,7 @@ def _grids(part: Part, across: float, down: float) -> None:
     (c0511's ADMISSION and GETTING HERE)."""
     for child in part.children:
         _grids(child, across, down)
-    if part.kind not in ("rows", "columns") or len(part.children) < 2:
+    if part.kind not in ("rows", "columns") or len(part.children) < 2 or part.items:
         return
     inner = "columns" if part.kind == "rows" else "rows"
     runs = part.children
