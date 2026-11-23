@@ -55,7 +55,7 @@ As spec 0026's part two:
 | 0 | this spec, issue #50, branch `causes` | done 2026-11-23 |
 | 1 | **prove first**: `tools/replay_run.py tests/frozen/s14-result` 21 of 21, `mypy src/` | both hold — done 2026-11-23: 21 of 21 byte-identical, 0 asked differently; `mypy src/` clean |
 | 2 | **cause 1**, measured first, offline over the dev pool's regions: the parts where a gap across runs through every column while the order goes down a column, and how many of them are two columns of running text; then decide whether the order may lose to such a gap | the two numbers here; the rule judged by eye, none worse — done 2026-11-23: 144 parts on 96 pages, 20 of them running text; the order loses only to rows of items; 6 pages touched, 5 better, none worse (outcome below) |
-| 3 | causes 2, 3, 4, 6, 7, 8, one at a time | each mended or recorded as not found or dropped — cause 2 reproduced on dev, its guard dropped for now; cause 3 mended, 2 of 2 dev pages better; cause 4 mended, 11 of 11 dev pages better at the end (outcomes below) |
+| 3 | causes 2, 3, 4, 6, 7, 8, one at a time | each mended or recorded as not found or dropped — cause 2 reproduced on dev, its guard dropped for now; cause 3 mended, 2 of 2 dev pages better; cause 4 mended, 11 of 11 dev pages better at the end; cause 6 mended, 6 of 10 better, none worse (outcomes below) |
 | 4 | cause 5, sizes in prose | likewise |
 | 5 | **stop for his call** before any panel run; when he names it, `tools/batch.py M3-D2-L3 --arm d2 --pages l3` (about 25 minutes), judged by eye against `M2-D2-L3` | his call |
 
@@ -280,3 +280,46 @@ So c0153 is better at the end of both. **Left on it**: the money is set
 at the left of its box where the page sets it at the right, and C7/C8
 and C13/C14 still sit in one box each, their rows drawn by the page as
 one frame round two field boxes with no row of labels between.
+
+## Outcome — cause 6, a line's box taking in its neighbour's, 2026-11-23
+
+**On the panel**, read from c0121's IR: the net pay `$1,783.31` is a
+Zone of its own under `Net pay, deposited to account ending 7741`. Its
+line's box starts at 0.738, the Zone's top (0.748) less the crop's
+`PAD_Y`, and so holds the foot of the line above. `looks._glyph` sizes a
+box by the median of its printed lines, and the two gave 0.9 where the
+value alone measures 1.6 (L5, where both lines were one Zone).
+"Regrouped" was the occasion, not the cause: the box is cut from a crop
+padded into the Zone above.
+
+**Reproduced on dev.** Over the 231 dev pages built offline, 86 line
+boxes lie partly in another Zone; 21 reach past their own Zone's top or
+foot. c0424 is c0121's case three times: `1 120 × 980 × 420 mm` under
+`HAUTEUR × LARGEUR × PROFONDEUR` and `52 dB(A) à 1 m` under `NIVEAU
+SONORE`, each measured 0.81 and drawn small. The boxes come from
+tesseract's words (`place`) as often as from the crop's ink (`_from_ink`).
+
+**What shipped** (`parser_first.own_lines`, D2's alone, after
+`locate`): a printed line lying wholly outside its Zone's box leaves the
+Cell's box, which becomes the ink that is left. A printed line is a run
+of the Zone's type parted at `MIN_ROW_GAP` blank rows, so an accent
+stays with its letter. A line crossing the Zone's edge stays, and a box
+with no line inside its Zone is left as it is. It cuts 16 boxes on 10
+dev pages, and all 10 were judged (`tools/d2.py X1 --previous X0`):
+
+| page | before | after | |
+|---|---|---|---|
+| c0424 | `1 120 × 980 × 420 mm` and `52 dB(A) à 1 m` small | at the other values' size, as printed | **better** |
+| c0219 | the date of birth `09/02/1951 (75 y)` tiny | at the body's size, as printed | **better** |
+| c0574 | `Book your first visit` a speck on its button | readable, as printed | **better** |
+| c0600 | two `Book a place` at 0.78 | at the body's size, as printed | **better** |
+| c0199 | `Approvals` and `Terms and conditions` in white chips on their blue bars | white on the bars, as printed | **better** |
+| c0511 | `HOS-0048213` at 1.17 | at 1.78, nearer the page's | **better** |
+| c0195 | `Mercado Sol Alimentos Ltda.` faintly red | grey | the same |
+| c0011 | `Part time` black on its black bar | the same, larger | the same |
+| c0208, c0374 | — | the render unchanged | the same |
+
+6 better, 4 the same, none worse. `tests/test_parser_first.py` has
+three cases (`TestOwnLines`), the first failing without the rule.
+**Not known**: whether c0121's `64.5 hours` slid right follows from the
+same box; the panel run will say.

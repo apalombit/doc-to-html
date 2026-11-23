@@ -4,8 +4,12 @@ Every case is built by hand: no dev page's regions are read here, and no
 panel page's ever is."""
 from __future__ import annotations
 
-from doc_to_html.ir import BBox, Flow, Kind, Region, Zone
-from doc_to_html.parser_first import parted
+import numpy as np
+
+from doc_to_html.adapter import ENGINE
+from doc_to_html.ir import (BBox, Block, Cell, Document, Flow, Kind, Reading, Region,
+                            Source, Zone)
+from doc_to_html.parser_first import own_lines, parted
 
 PAGE = Region(top=0.0, bottom=1.0)
 
@@ -55,3 +59,47 @@ class TestParted:
     def test_a_region_of_lanes_is_left_as_it_is(self) -> None:
         lanes = Region(top=0.0, bottom=1.0, flow=Flow.COLUMNS, splits=(0.3,))
         assert parted(lanes, [zone(20, 200, 470, 260)]) == [lanes]
+
+
+def page_with(lines: list[tuple[int, int]]) -> np.ndarray:
+    """A white page 1000 px square, each line a row of letter-sized marks
+    from x 100 to 400 between its two rows."""
+    image = np.full((1000, 1000, 3), 255, dtype=np.uint8)
+    for top, bottom in lines:
+        for left in range(100, 400, 14):
+            image[top:bottom, left:left + 8] = 20
+    return image
+
+
+def one_line_zone(top: int, bottom: int, cell_top: int, cell_bottom: int) -> tuple[Document, Cell]:
+    cell = Cell(bbox=BBox(0.1, cell_top / 1000, 0.4, cell_bottom / 1000),
+                readings=[Reading(engine=ENGINE, text="1 120 x 980 x 420 mm")])
+    held = Zone(kind=Kind.PROSE, bbox=BBox(0.1, top / 1000, 0.4, bottom / 1000),
+                blocks=[Block(kind="paragraph", lines=[cell])])
+    document = Document(source=Source(path="x.png", sha256="0", width=1000, height=1000),
+                        zones=[held])
+    return document, cell
+
+
+class TestOwnLines:
+    """Spec 0027, cause 6: c0424's value under its label, its box taking in
+    the label's foot from the crop's padding."""
+
+    def test_a_line_outside_the_zone_leaves_the_cells_box(self) -> None:
+        # The label 230-240, the value 250-268 in a Zone 245-272; the box
+        # `locate` gave reaches up to the crop's top, 235.
+        document, cell = one_line_zone(245, 272, 235, 270)
+        assert own_lines(page_with([(230, 240), (250, 268)]), document) == 1
+        assert cell.bbox is not None
+        assert 0.248 <= cell.bbox.top <= 0.251
+        assert cell.bbox.bottom > 0.267
+
+    def test_a_line_across_the_zones_edge_stays(self) -> None:
+        document, cell = one_line_zone(245, 272, 235, 270)
+        assert own_lines(page_with([(238, 249), (252, 268)]), document) == 0
+        assert cell.bbox == BBox(0.1, 0.235, 0.4, 0.27)
+
+    def test_a_box_inside_its_zone_is_left_as_it_is(self) -> None:
+        document, cell = one_line_zone(245, 272, 249, 269)
+        assert own_lines(page_with([(230, 240), (250, 268)]), document) == 0
+        assert cell.bbox == BBox(0.1, 0.249, 0.4, 0.269)

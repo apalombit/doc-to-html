@@ -35,14 +35,17 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
 from . import checkboxes, furniture, linebreaks, locate, looks, rhythm
 from . import style as style_module
 from .adapter import FIGURES, document_of, laid_out, line_height, plain, regions_of
 from .ir import BBox, Cell, Document, Flow, Kind, Look, Region, RowRole, Zone
 from .orchestrator import body_px
-from .preprocess import (Rectified, _cv2, caption_band, content_ink, equalise,
-                         figure_pixels, ground_is_dark, header_band, resize_long_edge,
-                         sha256_of, zone_pixels, TARGET_LONG_EDGE)
+from .preprocess import (MIN_ROW_GAP, Rectified, _cv2, caption_band, content_ink,
+                         crop_origin, equalise, figure_pixels, ground_is_dark,
+                         header_band, ink_bands, resize_long_edge, sha256_of,
+                         zone_pixels, TARGET_LONG_EDGE)
 from .ir import Source
 from .render import SIZE_STEP, render
 from .skeleton import Part, skeleton
@@ -260,6 +263,7 @@ def measure(document: Document, rectified: Rectified,
     document.separators = separators(plain, document.zones, ground=document.style.page_bg,
                                      inverted=rectified.inverted)
     locate.locate(plain, document)
+    own_lines(plain, document)
     cuts = linebreaks.restore(plain, document)
     furniture.place(document.furniture, document.zones)
     rhythm.read(plain, document)
@@ -267,6 +271,61 @@ def measure(document: Document, rectified: Rectified,
     table_sizes(document)
     checkboxes.restore(plain, document)
     linebreaks.apart(document, cuts)
+
+
+def own_lines(image: Any, document: Document) -> int:
+    """A Cell's box keeps only the printed lines its Zone holds — spec
+    0027, cause 6. `locate` reads each Zone on its crop, padded by
+    `PAD_Y`, and a crop cut from a Zone that stands just under another
+    takes in the foot of that Zone's line. The line's box then holds two
+    printed lines, and `looks._glyph` sizes it by their median: c0424's
+    `1 120 × 980 × 420 mm`, under its label `HAUTEUR × LARGEUR ×
+    PROFONDEUR`, measured 0.81 and was drawn small.
+
+    A printed line here is a run of inked rows in the Zone's type
+    (`style.type_mask`), parted at `MIN_ROW_GAP` blank rows as the page
+    parts its lines, so an accent stays on its letter. One lying wholly
+    outside the Zone's box is dropped from the Cell's box, and the box
+    is the ink that is left; a line crossing the Zone's edge stays, and
+    a box with no line inside its Zone is left as it is. Returns how
+    many boxes it cut."""
+    height, width = image.shape[:2]
+    cut = 0
+    for zone in document.zones:
+        own = zone.bbox
+        if own is None:
+            continue
+        reaching = [cell for cell, _ in locate.cells_of(zone)
+                    if cell.bbox is not None and (cell.bbox.top < own.top
+                                                  or cell.bbox.bottom > own.bottom)]
+        if not reaching:
+            continue
+        mask = np.asarray(style_module.type_mask(image, zone)) > 0
+        x0, y0 = crop_origin(image, own)
+        for cell in reaching:
+            box = cell.bbox
+            assert box is not None
+            top = max(0, int(box.top * height) - y0)
+            bottom = min(mask.shape[0], int(np.ceil(box.bottom * height)) - y0)
+            left = max(0, int(box.left * width) - x0)
+            right = min(mask.shape[1], int(np.ceil(box.right * width)) - x0)
+            if bottom <= top or right <= left:
+                continue
+            patch = mask[top:bottom, left:right]
+            lines = ink_bands(patch.sum(axis=1), MIN_ROW_GAP, 1)
+            kept = [(first, last) for first, last in lines
+                    if (y0 + top + last + 1) / height > own.top
+                    and (y0 + top + first) / height < own.bottom]
+            if not kept or len(kept) == len(lines):
+                continue
+            first, last = kept[0][0], kept[-1][1]
+            columns = np.where(patch[first:last + 1].any(axis=0))[0]
+            cell.bbox = BBox((x0 + left + columns.min()) / width,
+                             (y0 + top + first) / height,
+                             (x0 + left + columns.max() + 1) / width,
+                             (y0 + top + last + 1) / height)
+            cut += 1
+    return cut
 
 
 PEERS = 3
