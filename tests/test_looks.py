@@ -12,6 +12,7 @@ import cv2
 import numpy as np
 
 from doc_to_html import looks
+from doc_to_html.adapter import ENGINE
 from doc_to_html.ir import (BBox, Block, Cell, Document, Furniture, Kind, Look, Reading, Row,
                             RowRole, Run, Source, Stroke, Style, Zone, cell)
 from doc_to_html.preprocess import PAD_X
@@ -919,3 +920,19 @@ class TestALeaderIsNotAFace:
 
     def test_a_line_of_words_is_not(self) -> None:
         assert not looks._led(ink_of("Lamb cutlets 26.50"), "Lamb cutlets 26.50")
+
+
+class TestALineOnStrokesAlone:
+    """Spec 0027, cause 5: c0548's `ailleurs.`, its `l`s cleared as rules,
+    measured at its x-height; such a line is drawn at its Block's size."""
+
+    def test_a_d2_line_whose_tall_letters_are_strokes_is_not_measured(self) -> None:
+        assert looks._strokes_only(cell("ailleurs.", ENGINE))
+        assert looks._strokes_only(cell("account)", ENGINE))
+
+    def test_a_capital_or_an_ascender_with_a_bowl_measures_it(self) -> None:
+        assert not looks._strokes_only(cell("Mondays.", ENGINE))
+        assert not looks._strokes_only(cell("ailleurs, bien", ENGINE))
+
+    def test_todays_pipeline_is_untouched(self) -> None:
+        assert not looks._strokes_only(cell("ailleurs.", "fixture"))

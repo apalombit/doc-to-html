@@ -106,6 +106,7 @@ from typing import Any, Sequence
 
 import numpy as np
 
+from .adapter import ENGINE
 from .ir import (BBox, Cell, Document, Furniture, Kind, Look, RowRole, Run, Stroke,
                  Style, Zone)
 from .locate import cells_of
@@ -443,6 +444,25 @@ def _lines(ink: ImageArray) -> list[tuple[int, int]]:
             out.append((start, index - 1))
             start = None
     return out
+
+
+STROKES = frozenset("lI1t")
+"""Tall letters a line's measure cannot stand on — spec 0027, cause 5: an
+`l`, `I` or `1` is a stroke a pixel or two wide, which `type_mask` clears
+as a rule at small sizes, and a `t` stands short of the cap height. c0548's
+`ailleurs.`, the tail of a line cut where the page breaks it, kept only
+its x-height letters and measured 0.6 of the body; c0543's `account)`
+stood on its `t` at 0.63."""
+
+
+def _strokes_only(cell: Cell) -> bool:
+    """Whether a line D2 read holds no tall letter but `STROKES`: its height
+    says nothing of its size, as a line with no tall letter's does not, and
+    it is drawn at its Block's."""
+    if not (cell.readings and cell.readings[0].engine == ENGINE):
+        return False
+    tall = {letter for letter in cell.text if letter in TALL}
+    return bool(tall) and tall <= STROKES
 
 
 def _glyph(ink: ImageArray, text: str, body: float | None = None) -> float | None:
@@ -1277,7 +1297,7 @@ def read(image: ImageArray, document: Document, *, photographed: bool = False,
                     measured.append((cell, None, None, None))
                     continue
             ink = _own_ink(patch, zoned)
-            glyph = _glyph(ink, cell.text, body)
+            glyph = (None if _strokes_only(cell) else _glyph(ink, cell.text, body))
             if glyph is not None and glyph <= TINY:
                 # A box that does not hold its line: nothing read off it is
                 # the line's — spec 0024, C3.

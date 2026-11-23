@@ -56,7 +56,7 @@ As spec 0026's part two:
 | 1 | **prove first**: `tools/replay_run.py tests/frozen/s14-result` 21 of 21, `mypy src/` | both hold — done 2026-11-23: 21 of 21 byte-identical, 0 asked differently; `mypy src/` clean |
 | 2 | **cause 1**, measured first, offline over the dev pool's regions: the parts where a gap across runs through every column while the order goes down a column, and how many of them are two columns of running text; then decide whether the order may lose to such a gap | the two numbers here; the rule judged by eye, none worse — done 2026-11-23: 144 parts on 96 pages, 20 of them running text; the order loses only to rows of items; 6 pages touched, 5 better, none worse (outcome below) |
 | 3 | causes 2, 3, 4, 6, 7, 8, one at a time | each mended or recorded as not found or dropped — cause 2 reproduced on dev, its guard dropped for now; cause 3 mended, 2 of 2 dev pages better; cause 4 mended, 11 of 11 dev pages better at the end; cause 6 mended, 6 of 10 better, none worse; cause 7 mended, 1 of 2 better, 1 mixed; cause 8: c0074's torn footer mended, 5 of 12 better, none worse; c0334, c0034, c0527 not found on dev; c0547 found in part, not mended (outcomes below) |
-| 4 | cause 5, sizes in prose | likewise |
+| 4 | cause 5, sizes in prose | likewise — done 2026-11-23: a line on strokes alone left unmeasured, 2 of 12 dev pages better, none worse (outcome below) |
 | 5 | **stop for his call** before any panel run; when he names it, `tools/batch.py M3-D2-L3 --arm d2 --pages l3` (about 25 minutes), judged by eye against `M2-D2-L3` | his call |
 
 ## 4. Rules
@@ -451,3 +451,41 @@ display titles, are drawn with the body's leading (`body { font:16px/1.5
 spacing constants (`render.ABOVE_INK`, `BELOW_INK`) are measured under
 it, and a measured leading needs a field the IR does not have. A piece
 of its own, with the sizes of cause 5.
+
+## Outcome — cause 5, sizes in prose, 2026-11-23
+
+**On the panel**: c0334's `Mondays.`, a parser block of its own, at
+0.6; c0196's paragraph at half size. **Reproduced on dev**: over every
+dev page built offline, 80 prose lines on 32 pages measure 0.7 of their
+page's prose or less. Most are type the page does print small (spaced
+capital kickers and labels: c0407's `REPORTAGEM · INDÚSTRIA`, darkdeck's
+metric labels). The rest are short tails of lines cut where the page
+breaks them: c0548's `ailleurs.` at 0.6 and c0543's `account)` at 0.63,
+`Mondays.`'s shape.
+
+**Why**, measured on c0548: at that size an `l` is a stroke a pixel
+wide and nine tall, and `type_mask` clears it as a rule. `ailleurs.`
+kept only its x-height letters, and `looks._glyph`, which takes the
+tallest letter standing on the baseline, measured those: 6 px against
+its line's 10. `account)` stood on its `t`, which is short of the cap
+height.
+
+**What shipped** (`looks._strokes_only`, D2's lines only, through
+`adapter.ENGINE`): a line whose only tall letters are `l`, `I`, `1` or
+`t` (`looks.STROKES`) is not measured, as a line with no tall letter is
+not, and is drawn at its Block's size. It leaves 286 lines unmeasured
+on 103 dev pages; 100 renders move, mostly in the IR alone. c0548 and
+c0543, and 10 at random (seed 270005), were judged (`tools/d2.py K1
+--previous K0`):
+
+| page | before | after | |
+|---|---|---|---|
+| c0548 | `ailleurs.` a bold speck at 0.6 on its own line | back in its sentence, at its size, as printed | **better** |
+| c0085 | `MEMBERSHIP NO.` bold | regular grey, like `BOOKED BY` beside it, as printed | **better** |
+| paper_0018 | `(1)` at 1.19 | at the body's size | the same |
+| c0543, c0464, c0377, c0550, c0402, c0068, c0355, nonlatin_0014, c0424 | — | the render unchanged | the same |
+
+2 better, 10 the same, none worse. The replay of `s14-result/` holds,
+21 of 21. **Not reached**: `Mondays.` holds an `M` and a `d`, which stand
+whole, so its 0.6 has another cause; it is not on dev. c0196's
+half-size paragraph is not found on dev by this measure either.
