@@ -8,8 +8,9 @@ from __future__ import annotations
 
 import re
 
+from doc_to_html.adapter import ENGINE
 from doc_to_html.ir import (BBox, Block, Document, Flow, Furniture, Kind, Pair,
-                            Region, Role, Source, Style, Zone, cell)
+                            Region, Role, Row, Source, Style, Zone, cell)
 from doc_to_html import furnish
 from doc_to_html.ir import Look
 from doc_to_html.render import (HABIT, PEERS, PLACED_CSS, WRAPS, _aligned, _copies, _edges, _extent,
@@ -778,3 +779,38 @@ class TestAKeptLineInItsOwnColour:
     def test_todays_pipeline_is_left_as_it_was(self) -> None:
         html = body_of(render(kept_lines("ollama")))
         assert '<span style="color:rgb(180,68,28)">' not in html
+
+
+class TestATotalsLabelBesideItsAmount:
+    """Spec 0027, cause 7: invoice_0001's `Total:`, printed right before its
+    `$385.00`, in the column of the items' names — D2's only."""
+
+    @staticmethod
+    def table(label_box: BBox, amount: str = "$385.00", engine: str = ENGINE) -> Zone:
+        rows = [Row(cells=[cell("Website design", engine, BBox(0.04, 0.50, 0.20, 0.52)),
+                           cell("$300.00", engine, BBox(0.86, 0.50, 0.96, 0.52))]),
+                Row(cells=[cell("Hosting", engine, BBox(0.04, 0.54, 0.12, 0.56)),
+                           cell("$75.00", engine, BBox(0.88, 0.54, 0.96, 0.56))]),
+                Row(cells=[cell("Total:", engine, label_box),
+                           cell(amount, engine, BBox(0.87, 0.58, 0.96, 0.60))])]
+        return Zone(kind=Kind.TABLE, role=Role.BODY, bbox=BBox(0.03, 0.49, 0.97, 0.61),
+                    rows=rows, complete=True)
+
+    @staticmethod
+    def drawn(zone: Zone) -> str:
+        html = body_of(render(page([zone])))
+        return html[:html.index("Total:")].rsplit("<td", 1)[1]
+
+    def test_the_label_is_set_flush_against_its_amount(self) -> None:
+        assert "text-align:right" in self.drawn(self.table(BBox(0.79, 0.58, 0.855, 0.60)))
+
+    def test_a_label_where_the_column_starts_stays_left(self) -> None:
+        assert "text-align:right" not in self.drawn(self.table(BBox(0.04, 0.58, 0.10, 0.60)))
+
+    def test_a_value_that_is_no_amount_leaves_its_label(self) -> None:
+        zone = self.table(BBox(0.79, 0.58, 0.855, 0.60), amount="Approx. 95 g")
+        assert "text-align:right" not in self.drawn(zone)
+
+    def test_todays_pipeline_is_untouched(self) -> None:
+        zone = self.table(BBox(0.79, 0.58, 0.855, 0.60), engine="fixture")
+        assert "text-align:right" not in self.drawn(zone)

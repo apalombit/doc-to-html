@@ -26,7 +26,7 @@ from statistics import median
 from typing import Any, Callable, Sequence
 
 from . import furnish
-from .adapter import ENGINE
+from .adapter import AMOUNT, ENGINE
 from .locate import cells_of
 from .looks import TWO_SIZES
 from .ir import (BBox, Block, Cell, CellState, Document, Flow, Furniture, Kind,
@@ -2312,8 +2312,21 @@ def _centred_across(cell: Cell, zone: Zone, column: int, span: int, page: _Page)
     and `Lunch` across the five days. Measured from where the first column's
     entries start to where the next column's do, or the table's edge;
     `_centred_in`'s test."""
-    if cell.bbox is None or zone.bbox is None:
+    room = _room(cell, zone, column, span, page)
+    if room is None:
         return False
+    before, after = room
+    return (min(before, after) > CENTRED_ROOM
+            and abs(before - after) <= max(ALIGN_SLACK, 0.15 * max(before, after)))
+
+
+def _room(cell: Cell, zone: Zone, column: int, span: int,
+          page: _Page) -> tuple[float, float] | None:
+    """The room, in ems, an entry leaves before and after it in its
+    columns: from where the first column's entries start to where the
+    next column's do, or the table's edge."""
+    if cell.bbox is None or zone.bbox is None:
+        return None
 
     def start(at: int) -> float | None:
         lefts = [row.cells[at].bbox.left for row in zone.rows  # type: ignore[union-attr]
@@ -2325,11 +2338,29 @@ def _centred_across(cell: Cell, zone: Zone, column: int, span: int, page: _Page)
     right = start(column + span) if column + span < max(len(r.cells) for r in zone.rows) \
         else zone.bbox.right
     if left is None or right is None:
+        return None
+    return ((cell.bbox.left - left) * page.x / page.body,
+            (right - cell.bbox.right) * page.x / page.body)
+
+
+def _flush_right(cell: Cell, row: Row, zone: Zone, column: int, span: int,
+                 page: _Page) -> bool:
+    """Whether the label of a row of a label and its amount, D2's, is set
+    flush against the amount, in a column set left — spec 0027, cause 7:
+    invoice_0001's `Total:`, printed right before its `$385.00`, in the
+    column of the items' names. The row prints its first cell and its last
+    only, the last an amount (`adapter.AMOUNT`): c0439's `Weight`, beside
+    `Approx. 95 g`, stays where the page sets it. Room before the label of
+    `FLUSH_ROOM` at least, and after it of `ALIGN_SLACK` at most,
+    `_centred_across`'s measure."""
+    if not (cell.readings and cell.readings[0].engine == ENGINE):
         return False
-    before = (cell.bbox.left - left) * page.x / page.body
-    after = (right - cell.bbox.right) * page.x / page.body
-    return (min(before, after) > CENTRED_ROOM
-            and abs(before - after) <= max(ALIGN_SLACK, 0.15 * max(before, after)))
+    printed = [at for at, other in enumerate(row.cells) if other.text.strip()]
+    if (column != 0 or printed != [0, len(row.cells) - 1] or len(row.cells) < 2
+            or not AMOUNT.fullmatch(row.cells[-1].text.strip())):
+        return False
+    room = _room(cell, zone, column, span, page)
+    return room is not None and room[0] > FLUSH_ROOM and room[1] <= ALIGN_SLACK
 
 
 def _column_aligns(zone: Zone, page: _Page, spans: dict[tuple[int, int], int],
@@ -2517,6 +2548,9 @@ def _table(zone: Zone, document: Document) -> str:
             elif (position, number) in drawn_spans and (position, number) in spans and \
                     _centred_across(cell, zone, number, spans[(position, number)], page):
                 drawn.append("text-align:center")
+            elif number not in numeric and number not in aligned and _flush_right(
+                    cell, row, zone, number, spans.get((position, number), 1), page):
+                drawn.append("text-align:right")
             if drawn_spans:
                 # Spec 0019, B1: each entry at the top of its drawn cell.
                 drawn.append("vertical-align:top")

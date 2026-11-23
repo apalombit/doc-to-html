@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from html.parser import HTMLParser
@@ -502,6 +503,56 @@ def _rejoined(cells: list[tuple[str, int, int, bool]]) -> None:
             cells[i + 1] = (right[1:].lstrip(), *cells[i + 1][1:])
 
 
+AMOUNT = re.compile(r"[-−(]?[£$€¥]?\s?\d[\d,.]*\)?")
+"""A number as a table's column of amounts prints it: `54.44`,
+`£39,857.00`, `(12.50)`."""
+
+LABELLED = re.compile(r"(?P<label>.*(?:[^\W\d_]|[%)\]:]))\s*(?P<amount>" + AMOUNT.pattern + r")")
+"""A label, then an amount at the end: c0185's `Net total £39,857.00`
+and `VAT at 20% £7,971.40`; the reader may leave out the space."""
+
+
+def _amounts_apart(rows: list[list[tuple[str, int, int, bool]]]) -> None:
+    """A row the reader wrote as one cell across the table, a label then
+    an amount, is two: the label across all but the last column, the
+    amount in the last — spec 0027, cause 7. Only where the last column
+    is the table's amounts: a number in at least half the rows that
+    reach it, and two at least. c0185's `Net total £39,857.00` came as
+    one cell across a five-column schedule whose last column is
+    `AMOUNT (£)`, and was drawn at its left, out of the column the page
+    prints it in. No word is added or lost.
+
+    **The amount prints the column's decimals**, one place at least: a
+    section row `Phase 2` over a column of `1,648.50` stays one cell."""
+    width = max((sum(across for _, _, across, _ in cells) for cells in rows), default=0)
+    if width < 2:
+        return
+    last = [cells[-1][0].strip() for cells in rows
+            if sum(across for _, _, across, _ in cells) == width and cells[-1][2] == 1
+            and len(cells) > 1]
+    numbers = [text for text in last if AMOUNT.fullmatch(text)]
+    if len(numbers) < 2 or 2 * len(numbers) < len(last):
+        return
+    places = Counter(_places(text) for text in numbers).most_common(1)[0][0]
+    if places < 1:
+        return
+    for n, cells in enumerate(rows):
+        if len(cells) != 1 or cells[0][2] != width or cells[0][1] != 1:
+            continue
+        text, down, _, th = cells[0]
+        found = LABELLED.fullmatch(text.strip())
+        if found is None or "\n" in text or _places(found["amount"]) != places:
+            continue
+        rows[n] = [(found["label"].strip(), down, width - 1, th), (found["amount"], down, 1, th)]
+
+
+def _places(amount: str) -> int:
+    """How many decimals an amount prints: `2,630.40` two, `74` none, and
+    `39,857` none, its three digits a thousands' group."""
+    found = re.search(r"[.,](\d+)\)?$", amount)
+    return len(found.group(1)) if found and len(found.group(1)) != 3 else 0
+
+
 def rows_of(content: str) -> list[Row]:
     """A table's rows on the IR's grid: a cell spanning others stands at its
     first slot with its span, and the slots it covers hold empty Cells
@@ -512,6 +563,7 @@ def rows_of(content: str) -> list[Row]:
     parsed.feed(_tags(content))
     for cells in parsed.rows:
         _rejoined(cells)
+    _amounts_apart(parsed.rows)
     grid: dict[tuple[int, int], Cell] = {}
     heads: dict[int, bool] = {}
     for r, cells in enumerate(parsed.rows):

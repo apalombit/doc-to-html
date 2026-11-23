@@ -96,6 +96,22 @@ class TestTables:
         assert [(c.text, [b.text for b in c.below]) for c in row.cells] == [
             ("PATIENT", ["Tomasz Wiśniewski"]), ("Net pay", ["£2,998.74"])]
 
+    def test_a_total_read_as_one_cell_puts_its_amount_in_the_column(self) -> None:
+        # Spec 0027, cause 7: c0185's `Net total £39,857.00` across the schedule.
+        rows = rows_of("<table><tr><td>1</td><td>Skirting</td><td>710.40</td></tr>"
+                       "<tr><td>2</td><td>Paint</td><td>1,648.50</td></tr>"
+                       "<tr><td colspan=\"3\">Net total £39,857.00</td></tr>"
+                       "<tr><td colspan=\"3\">Subtotal(4lines)12.30</td></tr></table>")
+        assert [[c.text for c in r.cells] for r in rows[2:]] == [
+            ["Net total", "", "£39,857.00"], ["Subtotal(4lines)", "", "12.30"]]
+        assert rows[2].cells[0].span == (1, 2)
+
+    def test_a_section_row_over_amounts_stays_one_cell(self) -> None:
+        rows = rows_of("<table><tr><td>Skirting</td><td>710.40</td></tr>"
+                       "<tr><td>Paint</td><td>1,648.50</td></tr>"
+                       "<tr><td colspan=\"2\">Phase 2</td></tr></table>")
+        assert [c.text for c in rows[2].cells] == ["Phase 2", ""]
+
 
 class TestGroups:
     def test_a_column_stack_is_one_group_and_a_far_line_is_not(self) -> None:

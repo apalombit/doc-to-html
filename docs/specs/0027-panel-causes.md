@@ -55,7 +55,7 @@ As spec 0026's part two:
 | 0 | this spec, issue #50, branch `causes` | done 2026-11-23 |
 | 1 | **prove first**: `tools/replay_run.py tests/frozen/s14-result` 21 of 21, `mypy src/` | both hold — done 2026-11-23: 21 of 21 byte-identical, 0 asked differently; `mypy src/` clean |
 | 2 | **cause 1**, measured first, offline over the dev pool's regions: the parts where a gap across runs through every column while the order goes down a column, and how many of them are two columns of running text; then decide whether the order may lose to such a gap | the two numbers here; the rule judged by eye, none worse — done 2026-11-23: 144 parts on 96 pages, 20 of them running text; the order loses only to rows of items; 6 pages touched, 5 better, none worse (outcome below) |
-| 3 | causes 2, 3, 4, 6, 7, 8, one at a time | each mended or recorded as not found or dropped — cause 2 reproduced on dev, its guard dropped for now; cause 3 mended, 2 of 2 dev pages better; cause 4 mended, 11 of 11 dev pages better at the end; cause 6 mended, 6 of 10 better, none worse (outcomes below) |
+| 3 | causes 2, 3, 4, 6, 7, 8, one at a time | each mended or recorded as not found or dropped — cause 2 reproduced on dev, its guard dropped for now; cause 3 mended, 2 of 2 dev pages better; cause 4 mended, 11 of 11 dev pages better at the end; cause 6 mended, 6 of 10 better, none worse; cause 7 mended, 1 of 2 better, 1 mixed (outcomes below) |
 | 4 | cause 5, sizes in prose | likewise |
 | 5 | **stop for his call** before any panel run; when he names it, `tools/batch.py M3-D2-L3 --arm d2 --pages l3` (about 25 minutes), judged by eye against `M2-D2-L3` | his call |
 
@@ -323,3 +323,48 @@ dev pages, and all 10 were judged (`tools/d2.py X1 --previous X0`):
 three cases (`TestOwnLines`), the first failing without the rule.
 **Not known**: whether c0121's `64.5 hours` slid right follows from the
 same box; the panel run will say.
+
+## Outcome — cause 7, a total read as one cell across its table, 2026-11-23
+
+**On the panel**, read from c0128's regions: the reader wrote the
+receipt's total as `<td colspan="2">TOTAL(33items)54.44</td>`, one cell
+across both columns, so the row held one measured Cell and the table's
+one size per role (spec 0026, part two (b)) had nothing to set apart.
+**Reproduced on dev**: over every dev table, a row of one cell across
+the table, a label then an amount, in a table whose last column is
+amounts: c0185's `Net total £39,857.00` and `VAT at 20% £7,971.40`
+across a five-column schedule, drawn at its left as one line where the
+page prints each amount in a column, and invoice_0001's `Total:
+$385.00`, printed together at the right.
+
+**What shipped, two parts.**
+
+1. `adapter._amounts_apart` (D2's alone): such a row is two cells, the
+   label across all but the last column and the amount in the last.
+   Only where the last column holds an amount in at least half its rows
+   (two at least), and the amount prints the column's decimals, one
+   place at least, so a section row `Phase 2` stays one cell. No word
+   is added or lost. It splits 3 rows on 2 dev pages.
+2. `render._flush_right`, D2's Zones only (`adapter.ENGINE`): a row of
+   a label and its amount only, the label measured flush against the
+   next column with room before it, sets the label right. Split alone,
+   invoice_0001's `Total:` went to the far left, parted from its
+   amount. First built for any entry so set, it moved 18 dev pages, and
+   c0139's IMPORTO column came out ragged; narrowed to a label beside
+   an amount, c0439's `Weight` was still set right beside `Approx. 95
+   g`; narrowed to an amount (`adapter.AMOUNT`), it moves
+   invoice_0001 alone. The replay of `s14-result/` holds, 21 of 21.
+
+**Judged by eye**, every page either part touches (`tools/d2.py Z2c
+--previous Z0c`):
+
+| page | before | after | |
+|---|---|---|---|
+| invoice_0001 | `Total: $385.00` at the left | `Total:` and `$385.00` together at the right under the prices, a column's gap between them | **better** |
+| c0185 | `Net total £39,857.00` and `VAT at 20% £7,971.40` at the left, each one line | each amount in the amounts' column, its label still at the left, the table's width from it | mixed |
+
+1 better, 1 mixed, none worse. **Left on c0185**: the page prints its
+totals as a small table of their own at the right, and the reader
+joined them to the schedule and lost the third, `Total payable
+£47,828.40`; the reader's fault, not mended here. **Not known**: whether
+c0128 now keeps its total's size; the panel run will say.
