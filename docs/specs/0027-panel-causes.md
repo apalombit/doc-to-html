@@ -55,7 +55,7 @@ As spec 0026's part two:
 | 0 | this spec, issue #50, branch `causes` | done 2026-11-23 |
 | 1 | **prove first**: `tools/replay_run.py tests/frozen/s14-result` 21 of 21, `mypy src/` | both hold — done 2026-11-23: 21 of 21 byte-identical, 0 asked differently; `mypy src/` clean |
 | 2 | **cause 1**, measured first, offline over the dev pool's regions: the parts where a gap across runs through every column while the order goes down a column, and how many of them are two columns of running text; then decide whether the order may lose to such a gap | the two numbers here; the rule judged by eye, none worse — done 2026-11-23: 144 parts on 96 pages, 20 of them running text; the order loses only to rows of items; 6 pages touched, 5 better, none worse (outcome below) |
-| 3 | causes 2, 3, 4, 6, 7, 8, one at a time | each mended or recorded as not found or dropped — cause 2 reproduced on dev, its guard dropped for now; cause 3 mended, 2 of 2 dev pages better; cause 4 mended, 11 of 11 dev pages better at the end; cause 6 mended, 6 of 10 better, none worse; cause 7 mended, 1 of 2 better, 1 mixed; cause 8: c0074's torn footer mended, 5 of 12 better, none worse; c0334, c0034, c0527 not found on dev; c0547 found in part, not mended (outcomes below) |
+| 3 | causes 2, 3, 4, 6, 7, 8, one at a time | each mended or recorded as not found or dropped — cause 2 reproduced on dev, its guard dropped for now; cause 3 mended, 2 of 2 dev pages better; cause 4 mended, 11 of 11 dev pages better at the end; cause 6 mended, 6 of 10 better, none worse; cause 7 mended, 1 of 2 better, 1 mixed; cause 8: c0074's torn footer mended, 5 of 12 better, none worse; c0334, c0034, c0527 not found on dev; c0547 found in part, not mended (outcomes below) — done 2026-11-23 |
 | 4 | cause 5, sizes in prose | likewise — done 2026-11-23: a line on strokes alone left unmeasured, 2 of 12 dev pages better, none worse (outcome below) |
 | 5 | **stop for his call** before any panel run; when he names it, `tools/batch.py M3-D2-L3 --arm d2 --pages l3` (about 25 minutes), judged by eye against `M2-D2-L3` | his call |
 
@@ -486,6 +486,8 @@ c0543, and 10 at random (seed 270005), were judged (`tools/d2.py K1
 | c0543, c0464, c0377, c0550, c0402, c0068, c0355, nonlatin_0014, c0424 | — | the render unchanged | the same |
 
 2 better, 10 the same, none worse. The replay of `s14-result/` holds,
-21 of 21. **Not reached**: `Mondays.` holds an `M` and a `d`, which stand
-whole, so its 0.6 has another cause; it is not on dev. c0196's
-half-size paragraph is not found on dev by this measure either.
+21 of 21. **Not reached**: `Mondays.` holds an `M`, which the rule
+does not leave unmeasured; why it measures 0.6 is not known, and its
+shape (a one-word block whose capital is not a stroke, measured low) is
+not among the dev lines above. c0196's half-size paragraph is not found
+on dev by this measure either.
