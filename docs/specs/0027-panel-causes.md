@@ -1,6 +1,7 @@
 # The panel's remaining causes, worst page first, on dev first
 
-**Status: open, 2026-11-23, issue #50, branch `causes` (cut from
+**Status: closed 2026-11-23 with no panel run (Alessandro: "move on,
+don't rerun"); issue #50, branch `causes` (cut from
 `milestone`).** Decided by Alessandro on 2026-11-22 (round 14: "Ok close
 here and move on"): spec 0026's "What is left on the panel", the worst
 page first, each cause reproduced and mended on dev pages first. Arm
@@ -57,7 +58,7 @@ As spec 0026's part two:
 | 2 | **cause 1**, measured first, offline over the dev pool's regions: the parts where a gap across runs through every column while the order goes down a column, and how many of them are two columns of running text; then decide whether the order may lose to such a gap | the two numbers here; the rule judged by eye, none worse — done 2026-11-23: 144 parts on 96 pages, 20 of them running text; the order loses only to rows of items; 6 pages touched, 5 better, none worse (outcome below) |
 | 3 | causes 2, 3, 4, 6, 7, 8, one at a time | each mended or recorded as not found or dropped — cause 2 reproduced on dev, its guard dropped for now; cause 3 mended, 2 of 2 dev pages better; cause 4 mended, 11 of 11 dev pages better at the end; cause 6 mended, 6 of 10 better, none worse; cause 7 mended, 1 of 2 better, 1 mixed; cause 8: c0074's torn footer mended, 5 of 12 better, none worse; c0334, c0034, c0527 not found on dev; c0547 found in part, not mended (outcomes below) — done 2026-11-23 |
 | 4 | cause 5, sizes in prose | likewise — done 2026-11-23: a line on strokes alone left unmeasured, 2 of 12 dev pages better, none worse (outcome below) |
-| 5 | **stop for his call** before any panel run; when he names it, `tools/batch.py M3-D2-L3 --arm d2 --pages l3` (about 25 minutes), judged by eye against `M2-D2-L3` | his call |
+| 5 | **stop for his call** before any panel run; when he names it, `tools/batch.py M3-D2-L3 --arm d2 --pages l3` (about 25 minutes), judged by eye against `M2-D2-L3` | his call, 2026-11-23: no run, move on to the layout (spec 0028) |
 
 ## 4. Rules
 
