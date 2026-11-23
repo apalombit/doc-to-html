@@ -2019,13 +2019,20 @@ def _inset(box: BBox, entries: list[BBox], page: _Page, zone: Zone | None = None
     it — spec 0012, G4: from the box's edge to its placed entries, less what
     the stylesheet draws round the ink and the box's own border. The right
     side is the left's: a line of type stops where it stops, not at the
-    padding."""
+    padding. **For D2, both are the nearer side's** — spec 0027, cause 4:
+    c0153's `$3,400`, set right in its field box, padded 187 px both sides
+    from its left, outgrew its half of the row and drew the box beside it
+    under it."""
     if not entries:
         return ""
     ink = _union(entries)
     above = _opens(zone) if zone is not None else 0.0
     below = _closes(zone) if zone is not None else 0.0
-    side = _px((ink.left - box.left) * page.x - width)
+    inset = ink.left - box.left
+    if zone is not None and any(line.readings and line.readings[0].engine == ENGINE
+                                for block in zone.blocks for line in block.lines):
+        inset = min(inset, box.right - ink.right)
+    side = _px(inset * page.x - width)
     return (f"padding:{_px((ink.top - box.top) * page.y - width - above * page.body)} "
             f"{side} "
             f"{_px((box.bottom - ink.bottom) * page.y - width - below * page.body)} "

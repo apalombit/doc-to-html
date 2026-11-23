@@ -55,7 +55,7 @@ As spec 0026's part two:
 | 0 | this spec, issue #50, branch `causes` | done 2026-11-23 |
 | 1 | **prove first**: `tools/replay_run.py tests/frozen/s14-result` 21 of 21, `mypy src/` | both hold — done 2026-11-23: 21 of 21 byte-identical, 0 asked differently; `mypy src/` clean |
 | 2 | **cause 1**, measured first, offline over the dev pool's regions: the parts where a gap across runs through every column while the order goes down a column, and how many of them are two columns of running text; then decide whether the order may lose to such a gap | the two numbers here; the rule judged by eye, none worse — done 2026-11-23: 144 parts on 96 pages, 20 of them running text; the order loses only to rows of items; 6 pages touched, 5 better, none worse (outcome below) |
-| 3 | causes 2, 3, 4, 6, 7, 8, one at a time | each mended or recorded as not found or dropped — cause 2 reproduced on dev, its guard dropped for now; cause 3 mended, 2 of 2 dev pages better (outcomes below) |
+| 3 | causes 2, 3, 4, 6, 7, 8, one at a time | each mended or recorded as not found or dropped — cause 2 reproduced on dev, its guard dropped for now; cause 3 mended, 2 of 2 dev pages better; cause 4 mended, 11 of 11 dev pages better at the end (outcomes below) |
 | 4 | cause 5, sizes in prose | likewise |
 | 5 | **stop for his call** before any panel run; when he names it, `tools/batch.py M3-D2-L3 --arm d2 --pages l3` (about 25 minutes), judged by eye against `M2-D2-L3` | his call |
 
@@ -225,3 +225,58 @@ without the rule. **Not known**: whether c0575's spread cards follow
 from its fenced heading, or are a fault of their own; the panel run
 will say.
 
+## Outcome — cause 4, a row's outline drawn as one box, 2026-11-23
+
+**On the panel**, read from c0129's IR: the payment card's fields are a
+titled 2×2 grid, and a frame round one row of values is drawn as one box
+round both, parting them from their labels. **Reproduced on dev**: the
+page draws a box round each field, and `style.rectangles` also finds the
+row's outline, a frame whose edges are its field boxes'. `_outline`
+dropped an outline only when the boxes inside it each held two blocks or
+more, and a field box holds one, so the outline stayed a container: one
+box round the row's values, twice their height (c0153, c0218, c0249).
+
+**What shipped, two parts.**
+
+1. `skeleton._containers`: the outline test sees boxes that hold one
+   block too. Such an outline is still cut as one unit, so no cut moves,
+   but it is not drawn (`drawn=None`); each value keeps its own box from
+   `parser_first.measure`. A first try widened `_outline` itself, which
+   moved the cuts: c0249's ACTIVIDAD block was scrambled, so it went.
+2. `render._inset`, D2's Zones only (`adapter.ENGINE`): a box's padding
+   is the nearer side's on both sides. It was the left side's: c0153's
+   money is set to the right of its box, so each box was padded 187 px
+   on both sides and the row's two values wrapped one under the other.
+   Ungated, it moved 1 of `s14-result/`'s 21; gated, the replay is 21 of
+   21.
+
+**Judged by eye.** Part 1 reaches 13 dev pages; 11 renders move
+(c0221 and c0511 move in the skeleton only). All 11 judged, the order
+drawn at random (`tools/d2.py V2 --previous V1`):
+
+| page | before | after | |
+|---|---|---|---|
+| c0091 | the four B sections in one box | each in its own box, as printed | **better** |
+| c0028 | the inspector's signature and date in one box | two boxes, as printed | **better** |
+| c0218 | ALLERGIES, ISSUED, REPEATS in one tall box | a box each; the page 1.19 → 1.09 of its height | **better** |
+| c0055 | FULL NAME, DATE OF BIRTH, NHS NUMBER in one box | a box each, ADDRESS and MOBILE sharing a row | **better** |
+| c0249 | field rows in tall merged boxes; 1.32 of its height | a box per field, ACTIVIDAD in order; 1.06 | **better** |
+| c0350 | merged field boxes; 1.17 of its height | a box per field; 1.06 | **better** |
+| c0004 | TOTAL DUE $246.00 in one box with CHECK NO. 4471 | each in its own box | **better** |
+| c0275 | PLACE and CHAIR cut off from their values | DATE, TIME, PLACE, CHAIR each beside its value | **better** |
+| c0235 | COMMITTENTE and P.IVA STUDIO without a box | each in its box, as the other fields | **better** |
+| c0181 | one box spanning each row of fields | a box per field | **better** |
+| c0153 | C7 to C14 in merged boxes; 1.73 of its height | a box per field, but C9 to C12's money stacked, one value under the other | mixed |
+
+Part 2 reaches 3 dev pages, judged (`tools/d2.py V3 --previous V3a`):
+
+| page | before | after | |
+|---|---|---|---|
+| c0153 | C9 to C12's money stacked | `$3,400` beside `$5,125`, `$9,000` beside `$78,475`; 1.39 of its height | **better** |
+| c0065 | `Part 2: Pass Fail` broken over four lines; Part 3's table squeezed | each on one line, the table wider | **better** |
+| probe_email | the attachment chips' names inset far from the left | inset as printed | **better** |
+
+So c0153 is better at the end of both. **Left on it**: the money is set
+at the left of its box where the page sets it at the right, and C7/C8
+and C13/C14 still sit in one box each, their rows drawn by the page as
+one frame round two field boxes with no row of labels between.

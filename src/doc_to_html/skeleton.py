@@ -173,22 +173,28 @@ def _held(box: BBox, block: BBox) -> bool:
 
 
 def _containers(regions: Sequence[Region], drawn: Sequence[BBox], boxes: Mapping[int, BBox]
-                ) -> tuple[dict[tuple[int, ...], BBox], list[BBox]]:
+                ) -> tuple[dict[tuple[int, ...], BBox], list[BBox], set[tuple[int, ...]]]:
     """The drawn boxes that hold two blocks or more, by the set they hold
-    (the tightest box for each set), and those dropped because they cross
-    another's set without holding it or being held by it."""
-    sets: dict[tuple[int, ...], BBox] = {}
+    (the tightest box for each set); those dropped because they cross
+    another's set without holding it or being held by it; and, of those
+    kept, the ones that are only the outline of a row of single fields'
+    boxes, cut as one but never drawn — spec 0027, cause 4: c0153's two
+    field boxes a row, each a value, also found as one frame across the
+    row and drawn as one box round both values, twice their height. Each
+    value keeps its own box (`parser_first.measure`)."""
+    every: dict[tuple[int, ...], BBox] = {}
     for box in drawn:
         if (box.right - box.left) * (box.bottom - box.top) >= PAGE_SHARE:
             continue
         held = tuple(sorted(r.index for r in regions if _held(box, boxes[r.index])))
-        if len(held) < 2:
+        if not held:
             continue
         area = (box.right - box.left) * (box.bottom - box.top)
-        if held not in sets or area < _area(sets[held]):
-            sets[held] = box
-    for held in [h for h in sets if _outline(h, sets)]:
-        del sets[held]
+        if held not in every or area < _area(every[held]):
+            every[held] = box
+    held_two = {held: box for held, box in every.items() if len(held) >= 2}
+    sets = {held: box for held, box in held_two.items() if not _outline(held, held_two)}
+    outlines = {held for held in sets if _outline(held, every)}
     dropped: list[BBox] = []
     for held in sorted(sets, key=len, reverse=True):
         if held not in sets:
@@ -198,7 +204,7 @@ def _containers(regions: Sequence[Region], drawn: Sequence[BBox], boxes: Mapping
             theirs = set(other)
             if mine & theirs and not theirs <= mine:
                 dropped.append(sets.pop(other))
-    return sets, dropped
+    return sets, dropped, outlines & set(sets)
 
 
 OUTLINE = 0.002
@@ -212,7 +218,8 @@ def _outline(held: tuple[int, ...], sets: Mapping[tuple[int, ...], BBox]) -> boo
     more boxes inside it, and its edges are theirs: c0427's twelve cards,
     traced as one box round them all, which the page does not draw, and
     a box inside a box is not drawn (spec 0025), so no card was. A frame
-    the page draws round a grid stands clear of it."""
+    the page draws round a grid stands clear of it. `sets` is the drawn
+    boxes by the blocks they hold."""
     box, mine = sets[held], set(held)
     inner = [s for s in sets if set(s) < mine]
     if len(inner) < 2 or {i for s in inner for i in s} != mine:
@@ -323,9 +330,11 @@ def _captions(regions: Sequence[Region], boxes: Mapping[int, BBox], line: float
 
 class _Cutter:
     def __init__(self, regions: Sequence[Region], boxes: Mapping[int, BBox],
-                 sets: Mapping[tuple[int, ...], BBox], size: tuple[int, int]) -> None:
+                 sets: Mapping[tuple[int, ...], BBox], size: tuple[int, int],
+                 outlines: set[tuple[int, ...]] | None = None) -> None:
         self.boxes = boxes
         self.sets = sets
+        self.outlines = outlines or set()
         self.width, self.height = size
         self.line = line_height(regions) * self.height
         self.captions = _captions(regions, boxes, line_height(regions))
@@ -451,7 +460,8 @@ class _Cutter:
         box = _union([u.box for u in units] + ([drawn] if drawn else []))
         if drawn is not None:
             inner = self.part(units) if len(units) > 1 else self._leaf(units[0])
-            return Part("box", box, blocks, [inner], drawn=drawn)
+            return Part("box", box, blocks, [inner],
+                        drawn=None if blocks in self.outlines else drawn)
         if len(units) == 1:
             return self._leaf(units[0])
         # A lifted block is a last resort: only where every clean cut sets
@@ -527,8 +537,8 @@ def skeleton(regions: Sequence[Region], drawn: Sequence[BBox] = (), ink: Any | N
     removed and fills read against their own ground; `size` the picture's
     width and height, which turn the boxes' shares into pixels."""
     boxes = snapped(regions, ink)
-    sets, dropped = _containers(regions, drawn, boxes)
-    cutter = _Cutter(regions, boxes, sets, size)
+    sets, dropped, outlines = _containers(regions, drawn, boxes)
+    cutter = _Cutter(regions, boxes, sets, size, outlines)
     every = [r.index for r in regions]
     page = BBox(0.0, 0.0, 1.0, 1.0)
     if not every:

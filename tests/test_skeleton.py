@@ -157,6 +157,16 @@ class TestDrawnBoxes:
         root = skeleton(regions, drawn + [BBox(0.05, 0.1, 0.968, 0.3)])
         assert parts(root, "box") == [(0, 1), (2, 3), (4, 5)]
 
+    def test_the_outline_of_a_row_of_field_boxes_is_cut_as_one_and_not_drawn(self) -> None:
+        # Spec 0027, cause 4: c0153's two field boxes, a value in each, also
+        # found as one frame across the row; the page draws two boxes.
+        regions = [block(0, (0.03, 0.15, 0.28, 0.17)), block(1, (0.66, 0.15, 0.85, 0.17)),
+                   block(2, (0.04, 0.185, 0.22, 0.215)), block(3, (0.67, 0.185, 0.86, 0.215))]
+        fields = [BBox(0.028, 0.179, 0.644, 0.228), BBox(0.664, 0.179, 0.972, 0.228)]
+        root = skeleton(regions, fields + [BBox(0.028, 0.179, 0.972, 0.228)])
+        (row,) = [p for p in root.walk() if p.kind == "box"]
+        assert row.blocks == (2, 3) and row.drawn is None
+
 
 class TestLiftingIsALastResort:
     def test_a_full_width_line_under_a_row_is_its_own_row(self) -> None:
