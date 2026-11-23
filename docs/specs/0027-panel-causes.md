@@ -55,7 +55,7 @@ As spec 0026's part two:
 | 0 | this spec, issue #50, branch `causes` | done 2026-11-23 |
 | 1 | **prove first**: `tools/replay_run.py tests/frozen/s14-result` 21 of 21, `mypy src/` | both hold — done 2026-11-23: 21 of 21 byte-identical, 0 asked differently; `mypy src/` clean |
 | 2 | **cause 1**, measured first, offline over the dev pool's regions: the parts where a gap across runs through every column while the order goes down a column, and how many of them are two columns of running text; then decide whether the order may lose to such a gap | the two numbers here; the rule judged by eye, none worse — done 2026-11-23: 144 parts on 96 pages, 20 of them running text; the order loses only to rows of items; 6 pages touched, 5 better, none worse (outcome below) |
-| 3 | causes 2, 3, 4, 6, 7, 8, one at a time | each mended or recorded as not found or dropped — cause 2 reproduced on dev, its guard dropped for now; cause 3 mended, 2 of 2 dev pages better; cause 4 mended, 11 of 11 dev pages better at the end; cause 6 mended, 6 of 10 better, none worse; cause 7 mended, 1 of 2 better, 1 mixed; cause 8: c0074's torn footer mended, 5 of 12 better, none worse (outcomes below) |
+| 3 | causes 2, 3, 4, 6, 7, 8, one at a time | each mended or recorded as not found or dropped — cause 2 reproduced on dev, its guard dropped for now; cause 3 mended, 2 of 2 dev pages better; cause 4 mended, 11 of 11 dev pages better at the end; cause 6 mended, 6 of 10 better, none worse; cause 7 mended, 1 of 2 better, 1 mixed; cause 8: c0074's torn footer mended, 5 of 12 better, none worse; c0334, c0034, c0527 not found on dev; c0547 found in part, not mended (outcomes below) |
 | 4 | cause 5, sizes in prose | likewise |
 | 5 | **stop for his call** before any panel run; when he names it, `tools/batch.py M3-D2-L3 --arm d2 --pages l3` (about 25 minutes), judged by eye against `M2-D2-L3` | his call |
 
@@ -408,3 +408,46 @@ of the other 31 at random (`tools/d2.py S1 --previous S0`):
 | c0024, c0010, ticket_0020, c0360, c0157, c0221 | — | the render unchanged | the same |
 
 5 better, 7 the same, none worse.
+
+### c0334: a one-line banner title broken in two
+
+**On the panel**, read from c0334's render: the banner's title, centred
+in a frame shared with the subtitle, is drawn at 1.82em with the frame
+padded by the title's inset on both sides (136 px), which leaves exactly
+the printed width; the render's face is a little wider, and the title
+wraps. A rule built for it (a frame whose Zones are all D2's and
+centred takes no side padding) **reaches no dev page**: no dev page has
+such a frame. **Not found on dev**; the rule was dropped unbuilt.
+
+### c0034: a heading at 2.9 times the body
+
+**On the panel**: `INSTRUCTIONS BY LINE`'s block is sized 2.89 by
+`style.heading_sizes` (the Zone's padded crop) while its line measures
+1.14 (`looks`), and `render._heading_size` takes the block's. Over the
+209 dev blocks carrying both measures, the block's runs at most 1.57
+times its line's (c0377, whose line is the low one), against 2.5 here.
+**Not found on dev.** The opposite is on dev: c0199's `Ship to / bill
+to` sized 0.62 by its block against its line's 1.12, c0265's
+`EXAMINATION`, c0045's section titles; a size fault, cause 5's.
+
+### c0527: a fill added behind a photo
+
+**On the panel**: `furniture` found a dark fill over the photo's dark
+pixels, reaching above the photo (0.283 against its top 0.342), and it
+is drawn there. On dev, 120 fills lie over a figure on 44 pages, nearly
+all wholly inside it, where they draw nothing; the four reaching past
+their figure were opened: c0369's is the beige panel the page draws
+behind its diagram, c0567's adds nothing. **Not found on dev.**
+
+### c0547: a page 1.15 of its height
+
+**On the panel**: no one cause. The title's two lines stand further
+apart than printed, the blocks sit further apart, and the ✓ and ✗ marks
+are lost. **Found in part on dev**: c0574's `A calmer way to care for
+your garden` and c0511's `An Evening of Sibelius & Elgar`, two-line
+display titles, are drawn with the body's leading (`body { font:16px/1.5
+… }`, which every heading inherits) where the page sets them at about
+1.2. **Not mended here**: the leading is every heading's, the vertical
+spacing constants (`render.ABOVE_INK`, `BELOW_INK`) are measured under
+it, and a measured leading needs a field the IR does not have. A piece
+of its own, with the sizes of cause 5.
