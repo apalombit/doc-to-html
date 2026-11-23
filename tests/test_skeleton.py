@@ -41,12 +41,13 @@ class TestTheOrderChoosesTheCut:
         assert {(0, 1, 2), (3, 4, 5)} <= set(parts(root, "rows"))
 
     def test_label_value_rows_read_across_are_never_a_column_of_labels(self) -> None:
-        # Touching rows, no gap across; read label, value, label, value.
+        # Rows a third of a line into each other, past `SLIVER`, so no gap
+        # across; read label, value, label, value.
         regions = []
         for row in range(3):
             top = 0.1 + 0.02 * row
-            regions += [block(2 * row, (0.05, top, 0.2, top + 0.02)),
-                        block(2 * row + 1, (0.3, top, 0.6, top + 0.02))]
+            regions += [block(2 * row, (0.05, top, 0.2, top + 0.03)),
+                        block(2 * row + 1, (0.3, top, 0.6, top + 0.03))]
         root = skeleton(regions)
         assert not parts(root, "columns")
         assert [p.note for p in root.walk() if p.kind == "flat"] == [
@@ -188,6 +189,24 @@ class TestLiftingIsALastResort:
                    block(3, (0.7, 0.15, 0.95, 0.17))]
         root = skeleton(regions)
         assert [c.blocks for c in root.children[0].children] == [(0, 1, 3), (2,)]
+
+
+class TestASliver:
+    def test_a_footer_line_a_tall_box_runs_into_is_its_own_row(self) -> None:
+        # c0197: the table's box 0.15 of a line into its two footer parts;
+        # with no gap across, the right part was a lane beside the table.
+        regions = [block(0, (0.05, 0.1, 0.95, 0.803), "table"),
+                   block(1, (0.05, 0.8, 0.3, 0.82), "footer"),
+                   block(2, (0.7, 0.8, 0.95, 0.82), "footer")]
+        root = skeleton(regions)
+        assert [c.blocks for c in root.children[0].children] == [(0,), (1, 2)]
+        assert parts(root, "columns") == [(1, 2)]
+
+    def test_boxes_a_line_deep_into_each_other_are_not_rows(self) -> None:
+        regions = [block(0, (0.05, 0.1, 0.95, 0.81), "table"),
+                   block(1, (0.05, 0.8, 0.3, 0.82), "footer"),
+                   block(2, (0.7, 0.8, 0.95, 0.82), "footer")]
+        assert (0,) not in [c.blocks for c in skeleton(regions).children[0].children]
 
 
 class TestThePagesEdges:

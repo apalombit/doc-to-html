@@ -74,6 +74,16 @@ GRID_CELL = 3
 """The most blocks a cell of a grid holds: a field's number, its label
 and its value."""
 
+SLIVER = 0.25
+"""How far, in lines, a block's box may run into the top of the block
+below and the two still stand one above the other — spec 0027, cause 8:
+c0075's schedule, its box 0.04 of a line into the footer line under it,
+and c0197's table 0.15 and 0.19 into its two footer parts. With no gap
+across, the table was lifted and the footer's right part cut into a lane
+beside it, drawn far from its line. Measured over the dev pool, such
+overlaps run on with no empty band; this is the least that holds those
+two."""
+
 ITEM_GAP = 0.5
 """How much wider, in lines, the gap between two rows of items stands than
 any gap inside an item; and how near, in lines, the items of one row start
@@ -343,11 +353,14 @@ class _Cutter:
 
     def _cuts(self, units: list[_Unit]) -> list[_Cut]:
         cuts = []
+        sliver = SLIVER * self.line / self.height
         for across in (True, False):
             scale = self.height if across else self.width
 
             def span(u: _Unit, across: bool = across) -> tuple[float, float]:
-                return (u.box.top, u.box.bottom) if across else (u.box.left, u.box.right)
+                if across:
+                    return (u.box.top, max(u.box.top, u.box.bottom - sliver))
+                return (u.box.left, u.box.right)
             for start, end in _gaps([span(u) for u in units]):
                 if (not across and (end - start) * scale < GUTTER * self.line
                         and not _between_drawn(units, start, end)):
@@ -564,18 +577,20 @@ def skeleton(regions: Sequence[Region], drawn: Sequence[BBox] = (), ink: Any | N
 
 # ---- the check ------------------------------------------------------------------
 
-def problems(part: Part, boxes: Mapping[int, BBox]) -> list[str]:
+def problems(part: Part, boxes: Mapping[int, BBox], sliver: float = 0.0) -> list[str]:
     """What is wrong with one part's own cut: two of its parts overlapping
     on their blocks' ink, or a column set against the order more than
-    reading by position."""
+    reading by position. Rows may overlap by `sliver`, the share of the
+    page's height `SLIVER` lines make."""
     found = []
     if part.kind in ("rows", "columns", "grid"):
         spans = [_union([boxes[i] for i in c.blocks]) for c in part.children]
         lifted = "lifted" in part.note
+        slack = sliver if part.kind == "rows" else 0.0
         for n, a in enumerate(spans):
             for b in spans[n + 1:]:
                 if (not lifted and min(a.right, b.right) > max(a.left, b.left)
-                        and min(a.bottom, b.bottom) > max(a.top, b.top)):
+                        and min(a.bottom, b.bottom) > max(a.top, b.top) + slack):
                     found.append("two parts overlap")
         if part.kind == "columns":
             units = [_Unit(box=s, blocks=c.blocks) for s, c in zip(spans, part.children)]
@@ -591,8 +606,10 @@ def check(root: Part, regions: Sequence[Region], boxes: Mapping[int, BBox],
     """The skeleton checked: each failing part kept flat, the reason
     recorded. Every block in exactly one leaf, and every drawn container of
     two blocks a part, or the page itself is flat."""
+    sliver = SLIVER * line_height(regions)
+
     def mend(part: Part) -> Part:
-        wrong = problems(part, boxes)
+        wrong = problems(part, boxes, sliver)
         if wrong:
             return Part("flat", part.box, part.blocks, note="check: " + ", ".join(sorted(set(wrong))))
         part.children = [mend(c) for c in part.children]

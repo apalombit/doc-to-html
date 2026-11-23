@@ -55,7 +55,7 @@ As spec 0026's part two:
 | 0 | this spec, issue #50, branch `causes` | done 2026-11-23 |
 | 1 | **prove first**: `tools/replay_run.py tests/frozen/s14-result` 21 of 21, `mypy src/` | both hold — done 2026-11-23: 21 of 21 byte-identical, 0 asked differently; `mypy src/` clean |
 | 2 | **cause 1**, measured first, offline over the dev pool's regions: the parts where a gap across runs through every column while the order goes down a column, and how many of them are two columns of running text; then decide whether the order may lose to such a gap | the two numbers here; the rule judged by eye, none worse — done 2026-11-23: 144 parts on 96 pages, 20 of them running text; the order loses only to rows of items; 6 pages touched, 5 better, none worse (outcome below) |
-| 3 | causes 2, 3, 4, 6, 7, 8, one at a time | each mended or recorded as not found or dropped — cause 2 reproduced on dev, its guard dropped for now; cause 3 mended, 2 of 2 dev pages better; cause 4 mended, 11 of 11 dev pages better at the end; cause 6 mended, 6 of 10 better, none worse; cause 7 mended, 1 of 2 better, 1 mixed (outcomes below) |
+| 3 | causes 2, 3, 4, 6, 7, 8, one at a time | each mended or recorded as not found or dropped — cause 2 reproduced on dev, its guard dropped for now; cause 3 mended, 2 of 2 dev pages better; cause 4 mended, 11 of 11 dev pages better at the end; cause 6 mended, 6 of 10 better, none worse; cause 7 mended, 1 of 2 better, 1 mixed; cause 8: c0074's torn footer mended, 5 of 12 better, none worse (outcomes below) |
 | 4 | cause 5, sizes in prose | likewise |
 | 5 | **stop for his call** before any panel run; when he names it, `tools/batch.py M3-D2-L3 --arm d2 --pages l3` (about 25 minutes), judged by eye against `M2-D2-L3` | his call |
 
@@ -368,3 +368,43 @@ totals as a small table of their own at the right, and the reader
 joined them to the schedule and lost the third, `Total payable
 £47,828.40`; the reader's fault, not mended here. **Not known**: whether
 c0128 now keeps its total's size; the panel run will say.
+
+## Outcome — cause 8, one each, 2026-11-23
+
+### c0074: a footer line's right part torn off
+
+**On the panel**, read from c0074's skeleton: the footer prints three
+parts on one line under the signature table, and the table's box runs a
+few pixels into that line. With no gap across, the skeleton lifted the
+table as a last resort and cut down, and `Form 8822 (Rev. 2-2021)`
+became a lane of its own beside the whole table, drawn under it, off its
+line. **Reproduced on dev**: c0075 (the same IRS form family), the
+schedule's snapped box 0.04 of a line into `For Paperwork Reduction Act
+Notice…`, and `Form 2441 (2025) Created 3/18/25` drawn high on the
+right; c0197, its table 0.15 and 0.19 of a line into its two footer
+parts, and `OPTIONAL FORM 347 (REV. 2/2012)` drawn below its line.
+
+**What shipped** (`skeleton.SLIVER`, D2's alone): a block's box may run
+a quarter of a line into the top of the block below, and the two still
+stand one above the other, in the cut and in the check. Over the dev
+pool, such overlaps run on with no empty band (86 pairs at 0–0.1 of a
+line, 99 at 0.1–0.2, 105 at 0.2–0.3 …), so the constant is the least
+that holds the two pages. A pinned case moved with it: rows that exactly
+touch, label beside value, are now cut as rows of pairs, still never a
+column of labels; the test now overlaps them by a third of a line to
+keep testing the order's refusal.
+
+**Judged by eye.** It moves 33 dev skeletons. c0075 and c0197, and 10
+of the other 31 at random (`tools/d2.py S1 --previous S0`):
+
+| page | before | after | |
+|---|---|---|---|
+| c0075 | `Form 2441 (2025) Created 3/18/25` in a lane at the right, mid-page; the form squeezed beside it | on the footer line at the right, as printed; the form full width | **better** |
+| c0197 | `OPTIONAL FORM 347 (REV. 2/2012)` below its line, off the form | on the footer line at the right, as printed | **better** |
+| c0021 | the `On the day` list stepped in a staircase | left-aligned, as printed | **better** |
+| c0409 | the `Édition 2019` badge inside a green bar across the page | the badge alone, as printed | **better** |
+| form_0007 | `5. DECLARATION`'s bar half width; the third tick a line low | the bar full width and the ticks on one line, as printed | **better** |
+| c0045 | the header's note wrapped | the address wraps instead | the same |
+| c0024, c0010, ticket_0020, c0360, c0157, c0221 | — | the render unchanged | the same |
+
+5 better, 7 the same, none worse.
