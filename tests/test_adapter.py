@@ -208,6 +208,16 @@ class TestDocument:
     def test_an_empty_region_is_dropped(self) -> None:
         assert regions_of([region(0, "text", (1, 1, 2, 2), "  ")]) == []
 
+    def test_a_region_of_text_read_as_an_empty_code_block_is_a_picture(self) -> None:
+        # Spec 0027, cause 3: c0191's logo labelled `header`, c0366's
+        # `paragraph_title`; the reader saw no text and wrote an empty fence.
+        found = regions(region(0, "header", (35, 54, 85, 146), "```markdown\n\n```"),
+                        region(1, "paragraph_title", (100, 200, 300, 260), "```markdown\n```"),
+                        region(2, "algorithm", (100, 300, 900, 400), "```python\nx = 1\n```"))
+        assert [r.label for r in found] == ["header_image", "image", "algorithm"]
+        assert document_of([region(1, "paragraph_title", (100, 200, 300, 260),
+                                   "```markdown\n\n```")], SOURCE).zones[0].kind is Kind.FIGURE
+
 
 def texts_of(zone: object) -> list[str]:
     return [line.text for block in zone.blocks for line in block.lines]  # type: ignore[attr-defined]

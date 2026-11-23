@@ -55,7 +55,7 @@ As spec 0026's part two:
 | 0 | this spec, issue #50, branch `causes` | done 2026-11-23 |
 | 1 | **prove first**: `tools/replay_run.py tests/frozen/s14-result` 21 of 21, `mypy src/` | both hold — done 2026-11-23: 21 of 21 byte-identical, 0 asked differently; `mypy src/` clean |
 | 2 | **cause 1**, measured first, offline over the dev pool's regions: the parts where a gap across runs through every column while the order goes down a column, and how many of them are two columns of running text; then decide whether the order may lose to such a gap | the two numbers here; the rule judged by eye, none worse — done 2026-11-23: 144 parts on 96 pages, 20 of them running text; the order loses only to rows of items; 6 pages touched, 5 better, none worse (outcome below) |
-| 3 | causes 2, 3, 4, 6, 7, 8, one at a time | each mended or recorded as not found or dropped — cause 2 reproduced on dev, its guard dropped for now (outcome below) |
+| 3 | causes 2, 3, 4, 6, 7, 8, one at a time | each mended or recorded as not found or dropped — cause 2 reproduced on dev, its guard dropped for now; cause 3 mended, 2 of 2 dev pages better (outcomes below) |
 | 4 | cause 5, sizes in prose | likewise |
 | 5 | **stop for his call** before any panel run; when he names it, `tools/batch.py M3-D2-L3 --arm d2 --pages l3` (about 25 minutes), judged by eye against `M2-D2-L3` | his call |
 
@@ -198,4 +198,30 @@ def _side_by_side(content: str, blocks: Sequence[Counter[str]]) -> bool:
 ``` Whether it reaches the panel's
 c0476 is unknown: c0476's grid is said to join three dishes, which
 need not be one row.
+
+## Outcome — cause 3, a code fence drawn as a heading, 2026-11-23
+
+**Reproduced on dev.** c0575's heading ```` ```markdown ```` is the
+reader's answer for a crop it saw no text in: an empty code block. On
+the 231 dev pages the parser gives such a block 9 times. 5 are on a
+picture's label (`header_image`, `footer_image`) and are drawn from
+their pixels. 2 are code (`algorithm`, c0024). **2 are on a label of
+text**: c0191's logo labelled `header`, c0366's bar chart labelled
+`paragraph_title`, and both were drawn as the words ```` ```markdown ````.
+
+**What shipped** (`adapter.regions_of`): a region of text whose content
+is an empty code block is a picture (`header_image` for a `header`,
+`footer_image` for a `footer`, else `image`), drawn from its pixels. It
+reaches those 2 dev pages, both judged, `tools/d2.py Z1 --previous Z0`:
+
+| page | before | after | |
+|---|---|---|---|
+| c0191 | the logo drawn as ```` ```markdown ```` in a dark box | the tree logo, as printed | **better** |
+| c0366 | the chart drawn as ```` ```markdown ```` set huge across the page, over three answers | the chart in the sidebar, as printed | **better** |
+
+D2's code only (`regions_of` is called by D2 alone; `render` takes only
+`adapter.ENGINE`); `tests/test_adapter.py` has one more test, failing
+without the rule. **Not known**: whether c0575's spread cards follow
+from its fenced heading, or are a fault of their own; the panel run
+will say.
 

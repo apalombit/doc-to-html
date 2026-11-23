@@ -358,15 +358,30 @@ class Region:
         return [line for line in (_marked(part) for part in self.content.split("\n")) if line]
 
 
+EMPTY_FENCE = re.compile(r"\s*```[\w-]*\s*```\s*")
+"""The reader's answer for a crop it saw no text in: an empty code block,
+```` ```markdown ```` and nothing inside."""
+
+PICTURED = {"header": "header_image", "footer": "footer_image"}
+"""The picture label of a page-edge label (`regions_of`)."""
+
+
 def regions_of(raw: Sequence[Mapping[str, Any]]) -> list[Region]:
     """The parser's regions in its reading order, each box on 0-1 of the
     picture. A region with nothing read in it is dropped unless it is a
-    picture, which has no text by nature."""
+    picture, which has no text by nature. **A region of text whose content
+    is an empty code block is a picture** — spec 0027, cause 3: the layout
+    model labelled a logo `header` (c0191) or `paragraph_title` (c0366),
+    the reader saw no text in it, and the fence was drawn as the heading
+    ```` ```markdown ````. It is drawn from its pixels, its page edge kept."""
     out = []
     for item in sorted(raw, key=lambda r: int(r.get("index", 0))):
         left, top, right, bottom = (float(v) / 1000 for v in item["bbox_2d"])
-        region = Region(int(item.get("index", 0)), str(item.get("label", "text")),
-                        BBox(left, top, right, bottom), str(item.get("content") or ""))
+        label, content = str(item.get("label", "text")), str(item.get("content") or "")
+        if label not in FIGURES and EMPTY_FENCE.fullmatch(content):
+            label = PICTURED.get(label, "image")
+        region = Region(int(item.get("index", 0)), label, BBox(left, top, right, bottom),
+                        content)
         if region.label in FIGURES or region.content.strip():
             out.append(region)
     return out
