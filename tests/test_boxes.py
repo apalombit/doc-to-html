@@ -587,6 +587,27 @@ class TestTheInsetIsThePages:
         assert "background:rgb(38,51,63)" in first
         assert re.search(r"padding:\d+px 30px \d+px 30px", first)
 
+    def test_a_lane_drawn_whole_in_its_frame_is_inset_by_the_frame_alone(self) -> None:
+        # Spec 0028: c0516's sidebar, a frame round its photo and its lines,
+        # was padded again by its lane down to the name under the photo.
+        ground = (22, 66, 60)
+        side = [Zone(kind=Kind.PROSE, role=Role.BODY, column=0, band=band, complete=True,
+                     bbox=BBox(0.03, top, 0.25, top + 0.02), fill=ground,
+                     frame=BBox(0.0, 0.0, 0.34, 1.0),
+                     blocks=[Block(kind="paragraph", lines=[
+                         cell(text, ENGINE, BBox(0.03, top, 0.25, top + 0.02))])])
+                for band, (text, top) in enumerate((("Brooke Jackson", 0.2),
+                                                    ("CONTACT", 0.3)))]
+        main = Zone(kind=Kind.PROSE, role=Role.BODY, column=1, complete=True,
+                    bbox=BBox(0.4, 0.05, 0.9, 0.1),
+                    blocks=[Block(kind="paragraph", lines=[
+                        cell("PROFILE", ENGINE, BBox(0.4, 0.05, 0.5, 0.07))])])
+        fill = Furniture(kind="fill", bbox=BBox(0.0, 0.0, 0.34, 1.0), color=ground)
+        lanes = Region(top=0.0, bottom=1.0, flow=Flow.COLUMNS, splits=(0.34,))
+        html = body_of(render(page([*side, main], regions=[lanes], furniture=[fill])))
+        first = re.findall(r'class="lane" style="([^"]*)"', html)[0]
+        assert 'class="frame"' in html and "padding" not in first
+
 
 def strip_and_grid(left: float, **fields: object) -> list[Zone]:
     """A strip whose type runs to the paper's edge, and under it a Zone

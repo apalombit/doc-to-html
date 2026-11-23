@@ -1008,13 +1008,27 @@ class _Laid:
             boxes = [part.box] + [z.bbox for z in held if z.bbox is not None]
             self.lanes.append(Stretch(
                 top=min(b.top for b in boxes), bottom=max(b.bottom for b in boxes),
-                flow=Flow.COLUMNS, splits=tuple(c.box.left for c in part.children[1:]),
+                flow=Flow.COLUMNS,
+                splits=tuple(self.left(c, part.lifted) for c in part.children[1:]),
                 banded=True))
             self.regioned.add(id(part))
             for child in part.children:
                 self.place(child, free=False)
         else:
             self.row(part.children)
+
+    def left(self, lane: Part, lifted: Sequence[int]) -> float:
+        """Where a lane starts: its blocks' left edge, a block lifted into
+        it across the gutter left out — spec 0028. c0317's closing line,
+        under both columns and read before the right one's last lines,
+        was lifted into the right lane; that lane's left was then the
+        page's margin, every Zone fell in it, and the two columns were
+        drawn one under the other."""
+        if not any(i in lifted for i in lane.blocks):
+            return lane.box.left
+        kept = [self.by_index[i].box.left for i in lane.blocks
+                if i not in lifted and i in self.by_index]
+        return min(kept) if kept else lane.box.left
 
     def frames(self, root: Part, zones: list[Zone]) -> list[BBox | None]:
         """Each Zone's frame from the skeleton's drawn boxes: the outermost

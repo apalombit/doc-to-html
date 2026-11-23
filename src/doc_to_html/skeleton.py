@@ -111,6 +111,8 @@ class Part:
     note: str = ""
     items: bool = False
     """A row of items (`_Cutter._rows_of_items`): never a grid."""
+    lifted: tuple[int, ...] = ()
+    """The block a cut down was taken across, lifted to one side."""
 
     def walk(self) -> list[Part]:
         out = [self]
@@ -501,7 +503,7 @@ class _Cutter:
                 child.items = child.items or (items is not None and child.kind == "columns")
                 children += child.children if child.kind == kind and not child.note else [child]
             note = f"lifted {list(cut.lifted)}" if cut.lifted else ""
-            return Part(kind, box, blocks, children, note=note)
+            return Part(kind, box, blocks, children, note=note, lifted=cut.lifted)
         return Part("flat", box, blocks,
                     note="no cut" + (f": {refused[0]}" if refused else ""))
 

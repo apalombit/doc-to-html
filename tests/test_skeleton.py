@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import re
 
-from doc_to_html.adapter import Region, laid_out, regions_of
+from doc_to_html.adapter import Region, _union, laid_out, regions_of
 from doc_to_html.ir import (BBox, Cell, Document, Flow, Furniture, Kind, Look, Region as IRRegion,
                             Reading, Row, RowRole, Source, Zone)
 from doc_to_html.parser_first import readable, table_sizes, with_grids
@@ -278,6 +278,31 @@ class TestLaidOutFromTheSkeleton:
         document, frames = laid(entries, [frame, BBox(0.08, 0.08, 0.42, 0.42)])
         assert [r.banded for r in document.regions if r.flow is Flow.COLUMNS] == [True]
         assert frames == [frame] * len(document.zones)
+
+
+class TestALiftedBlockSetsNoLaneEdge:
+    def test_the_split_is_where_the_lane_s_own_blocks_begin(self) -> None:
+        # Spec 0028: c0317's closing line, under both columns and read before
+        # the right one's last lines, lifted into the right lane: the lane
+        # began at the page's margin and the columns were drawn in steps.
+        entries = [raw(0, (0.05, 0.10, 0.30, 0.12), "paragraph_title", "LEFT"),
+                   raw(1, (0.05, 0.30, 0.30, 0.50), "image"),
+                   raw(2, (0.55, 0.10, 0.95, 0.12), "paragraph_title", "RIGHT"),
+                   raw(3, (0.05, 0.65, 0.70, 0.67), content="Yours sincerely"),
+                   raw(4, (0.55, 0.35, 0.95, 0.60), "image")]
+        boxes = {e["index"]: BBox(*(v / 1000 for v in e["bbox_2d"])) for e in entries}
+
+        def rows(*blocks: int) -> Part:
+            return Part("rows", _union([boxes[i] for i in blocks]), blocks,
+                        [Part("block", boxes[i], (i,)) for i in blocks])
+        left, right = rows(0, 1), rows(2, 3, 4)
+        columns = Part("columns", _union([left.box, right.box]), (0, 1, 2, 3, 4),
+                       [left, right], note="lifted [3]", lifted=(3,))
+        source = Source(path="page.png", sha256="0", width=1000, height=1000)
+        document, _ = laid_out(entries, Part("page", columns.box, columns.blocks, [columns]),
+                               source)
+        (lanes,) = [r for r in document.regions if r.flow is Flow.COLUMNS]
+        assert lanes.splits == (0.55,)
 
 
 class TestBandedIsWrittenOnlyWhereSet:

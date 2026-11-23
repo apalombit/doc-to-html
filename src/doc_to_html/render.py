@@ -1178,7 +1178,7 @@ def _columns(region: Region, zones: list[Zone], document: Document,
             assert fill is not None
             style += f";background:{_rgb(fill)}"
         box = painted[index]
-        if box is not None:
+        if box is not None and not _framed_whole(lane, stack):
             entries = [b for z in lane for b in furnish._entries(z)
                        if box.left <= b.left]
             style += f";{_inset(box, entries, page, width=0)}"
@@ -1198,6 +1198,18 @@ def _columns(region: Region, zones: list[Zone], document: Document,
              if stack and stack[-1].bottom is not None]
     return _Row("columns", "".join(parts), list(zones), start,
                 max(lasts) if lasts else None, ["align-items:stretch"] if cards else [])
+
+
+def _framed_whole(lane: list[Zone], stack: list[_Row]) -> bool:
+    """Whether a D2 lane is drawn whole inside one frame, which insets its
+    type from the frame's own edges, the lane's fill being that frame's.
+    The lane then takes no inset of its own — spec 0028: c0516's sidebar,
+    a frame round its photo and its lines, was padded again by its lane to
+    the first line of type, the name under the photo, and started 159 px
+    down the page and ended 259 px past its foot."""
+    return (len(stack) == 1 and stack[0].cls == "frame"
+            and any(line.readings and line.readings[0].engine == ENGINE
+                    for zone in lane for block in zone.blocks for line in block.lines))
 
 
 def _card_row(region: Region, stacks: list[list[_Row]], page: _Page) -> bool:
