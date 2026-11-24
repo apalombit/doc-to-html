@@ -609,6 +609,69 @@ class TestTheInsetIsThePages:
         assert 'class="frame"' in html and "padding" not in first
 
 
+class TestABoxInsideABox:
+    """Spec 0028: a box the page draws inside another is drawn inside it."""
+
+    def test_a_cards_fields_box_is_drawn_inside_the_card(self) -> None:
+        # c0587: each plan's card holds a box of Readers and Billing fields.
+        # With one frame a Zone, the card closed above the fields and their
+        # box was drawn under it.
+        card, fields = BBox(0.05, 0.05, 0.5, 0.6), BBox(0.08, 0.45, 0.47, 0.55)
+
+        def zone(text: str, band: int, top: float, **kw: object) -> Zone:
+            box = BBox(0.1, top, 0.4, top + 0.03)
+            return Zone(kind=Kind.PROSE, role=Role.BODY, band=band, complete=True, bbox=box,
+                        blocks=[Block(kind="paragraph", lines=[cell(text, ENGINE, box)])],
+                        **kw)  # type: ignore[arg-type]
+        zones = [zone("Reader", 0, 0.1, frame=card), zone("£0 always", 1, 0.2, frame=card),
+                 zone("READERS", 2, 0.47, frame=fields, within=[card]),
+                 zone("BILLING", 3, 0.5, frame=fields, within=[card])]
+        depth = frames_round(body_of(render(page(zones))))
+        assert depth["Reader"] == depth["£0 always"] == 1
+        assert depth["READERS"] == depth["BILLING"] == 2
+
+    def test_a_box_the_page_paints_and_draws_no_line_round_keeps_its_inset(self) -> None:
+        # c0148's beige BILLED TO panel: no grey line round it, its type
+        # still set in from its edges.
+        box = BBox(0.05, 0.05, 0.4, 0.3)
+        zones = [Zone(kind=Kind.PROSE, role=Role.BODY, complete=True, boxed=True, frame=box,
+                      fill=(241, 236, 225), outlined=outlined,
+                      bbox=BBox(0.08, 0.08, 0.3, 0.12),
+                      blocks=[Block(kind="paragraph", lines=[
+                          cell("BILLED TO", ENGINE, BBox(0.08, 0.08, 0.3, 0.12))])])
+                 for outlined in (None, False)]
+        drawn, painted = (section_style(body_of(render(page([z]))), "BILLED TO") for z in zones)
+        assert "border-color:transparent" in painted and "border-color" not in drawn
+        assert "padding" in painted
+
+
+def frames_round(html: str) -> dict[str, int]:
+    """How many frames each piece of text is drawn inside."""
+    from html.parser import HTMLParser
+
+    class Depth(HTMLParser):
+        def __init__(self) -> None:
+            super().__init__()
+            self.stack: list[bool] = []
+            self.found: dict[str, int] = {}
+
+        def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+            if tag == "div":
+                self.stack.append(dict(attrs).get("class") == "frame")
+
+        def handle_endtag(self, tag: str) -> None:
+            if tag == "div" and self.stack:
+                self.stack.pop()
+
+        def handle_data(self, data: str) -> None:
+            if data.strip():
+                self.found[data.strip()] = sum(self.stack)
+
+    parser = Depth()
+    parser.feed(html)
+    return parser.found
+
+
 def strip_and_grid(left: float, **fields: object) -> list[Zone]:
     """A strip whose type runs to the paper's edge, and under it a Zone
     set `left` in — `ticket_0020`'s main pane, the strip's wordmark at the

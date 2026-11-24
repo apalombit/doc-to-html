@@ -9,7 +9,7 @@ import numpy as np
 from doc_to_html.adapter import ENGINE
 from doc_to_html.ir import (BBox, Block, Cell, Document, Flow, Kind, Reading, Region,
                             Source, Zone)
-from doc_to_html.parser_first import own_lines, parted
+from doc_to_html.parser_first import outlined, own_lines, parted
 
 PAGE = Region(top=0.0, bottom=1.0)
 
@@ -103,3 +103,27 @@ class TestOwnLines:
         document, cell = one_line_zone(245, 272, 249, 269)
         assert own_lines(page_with([(230, 240), (250, 268)]), document) == 0
         assert cell.bbox == BBox(0.1, 0.249, 0.4, 0.269)
+
+
+class TestOutlined:
+    """Spec 0028: a line round a box only where the page draws one."""
+
+    BOX = BBox(0.2, 0.2, 0.8, 0.6)
+
+    def picture(self, fill: int, line: int | None) -> np.ndarray:
+        image = np.full((200, 200, 3), 255, dtype=np.uint8)
+        image[40:120, 40:160] = fill
+        if line is not None:
+            image[40:42, 40:160] = image[118:120, 40:160] = line
+            image[40:120, 40:42] = image[40:120, 158:160] = line
+        return image
+
+    def test_a_fill_with_no_line_round_it_is_not_outlined(self) -> None:
+        # c0093's black LR-24 box.
+        assert not outlined(self.picture(0, None), self.BOX)
+
+    def test_a_frame_is_outlined(self) -> None:
+        assert outlined(self.picture(255, 0), self.BOX)
+
+    def test_a_filled_card_with_a_line_round_it_is_outlined(self) -> None:
+        assert outlined(self.picture(235, 60), self.BOX)

@@ -581,6 +581,21 @@ class Zone:
     a frame rather than from the Zone's snapped text, which sits inside it.
     """
 
+    within: list[BBox] = field(default_factory=list)
+    """The boxes the page draws round `frame`, outermost first — spec 0028.
+    A box inside a box: c0587's Readers and Billing fields, a box inside
+    each plan's card. With one frame a Zone, the fields' box was the
+    fields' frame, the card closed above them and they were drawn under
+    it. Written only where set, so a page with no box inside a box is
+    written as it was before the field existed."""
+
+    outlined: bool | None = None
+    """False where the page paints this Zone's own box (`boxed`) and draws
+    no line round it — spec 0028: c0093's black LR-24 box, c0148's beige
+    BILLED TO panel. The box and the space inside it are kept, the line is
+    not. `None` where nobody measured it: drawn as before. Written only
+    where set."""
+
     group: int | None = None
     """The index of the first Zone of the Continuation this one belongs
     to, set on every member of it — spec 0011, step 1b. See
@@ -931,6 +946,10 @@ class Document:
         # `Block.read_from` only where it is set, so a page with no line read
         # again is written as it was before the field existed.
         for zone in data["zones"]:
+            if not zone.get("within"):
+                zone.pop("within", None)
+            if zone.get("outlined") is None:
+                zone.pop("outlined", None)
             for block in zone["blocks"] + zone["extra"]:
                 if block.get("read_from") is None:
                     block.pop("read_from", None)
@@ -1106,6 +1125,8 @@ def _zone(data: dict[str, Any]) -> Zone:
         header_fill=_colour(data.get("header_fill")),
         boxed=data.get("boxed", False),
         frame=_bbox(data.get("frame")),
+        within=[BBox(**b) for b in data.get("within", [])],
+        outlined=data.get("outlined"),
         group=data.get("group"),
         align=data.get("align"),
         title_align=data.get("title_align"),

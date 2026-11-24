@@ -49,7 +49,7 @@ On the 11 worst opened, four faults move the whole page:
 |---|---|---|---|
 | 1 | columns drawn in steps: the second under the first, shifted right | c0317, c0541, ticket_0020 | ③a lifts a block into a lane; ⑤ |
 | 2 | a full-height sidebar starting low, or in pieces | c0516, cv_0013, c0493 | ⑤ the lane's inset; ③a cuts across an unfound fill |
-| 3 | cards losing their shape: an inner box outside its card, rows apart, one card scattered | c0587, c0427, c0595 | not yet traced |
+| 3 | cards losing their shape: an inner box outside its card, rows apart, one card scattered | c0587, c0427, c0595 | ⑤ one frame a Zone (c0587); ③a a card cut down by the parser's order across a rule the page draws (c0427); c0595 mended by §3 |
 | 4 | a label-and-value grid inside a box broken: bars, a word a line, values under the wrong label | c0045, c0493 | not yet traced |
 
 Alessandro: 1 and 2 first.
@@ -97,3 +97,46 @@ cut across at a gap and drawn in pieces.
 and `tests/test_skeleton.py`, `TestALiftedBlockSetsNoLaneEdge`, each
 fail without their fix. Today's pipeline: the replay of `s14-result/`
 21 of 21.
+
+## 4. Outcome — a box inside a box, 2026-11-24
+
+Alessandro: "implement in a way that fixes and generalises in principle
+better, even if not perfect on a single page."
+
+**The IR could not say a box sits inside a box.** A Zone had one
+frame. c0587's Readers and Billing fields sit in a box inside each
+plan's card; the fields' box was their frame, the render closed the
+card above them and drew their box under it. And where a box held a
+`columns` Region, the outer box was every Zone's frame and any box
+inside it was not drawn at all (c0511's stub fields).
+
+- **Every box round a Zone, kept** (`adapter._Laid.frames`,
+  `Zone.within`): the innermost is the Zone's frame, the rest the boxes
+  round it, outermost first. The lock that kept the outer box and
+  dropped the inner one is gone.
+- **Drawn nested** (`render._framed`, `_gathered`): boxes are gathered
+  innermost first, so a box inside a card is one row of the card. The
+  card's padding reaches the inner box's edge, and its fill is the one
+  its own Zones stand on.
+- **A line only where the page draws one** (`parser_first.outlined`,
+  `Zone.outlined`). Once the lock went, c0093's black LR-24 box became
+  its Zone's own box, and every own box was drawn with the house's grey
+  border. A box whose edge is neither its fill nor the ground outside it
+  is outlined; a painted box keeps its inset and loses only the line.
+
+All 231 dev pages drawn before and after, no model: 11 moved, each
+opened.
+
+| page | before | after | |
+|---|---|---|---|
+| c0587 | the Readers / Billing boxes of the first two cards under their cards | inside them, as printed | **better** |
+| c0511 | the stub's Section … Price paid fields as rules on the strip | in a box on the strip, as the page boxes them (one box, not four) | **better** |
+| c0219 | the header strip in two teal pieces | one strip, as printed; taller than the page's | **better** |
+| c0148, c0317, c0378, c0396, c0514, c0543, c0568 | a grey line round a box the page only paints | painted, no line | better, small |
+| c0093 | — | the same | same |
+
+None worse. **Left**: the box finder reads c0587's two field boxes as one
+(one box with both fields); a shared box the page only paints is still
+drawn with the house's line (`.frame`); c0427's card, cut down across
+the rule the page draws over its fields, is cause 2 of class 3, not
+mended.

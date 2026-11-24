@@ -272,12 +272,14 @@ class TestLaidOutFromTheSkeleton:
                    raw(1, (0.10, 0.20, 0.40, 0.40), "image"),
                    raw(2, (0.50, 0.10, 0.90, 0.12), "paragraph_title", "B"),
                    raw(3, (0.50, 0.20, 0.90, 0.40), "image")]
-        # The left lane's own box is inside the frame: the frame wins, as
-        # c0511's ticket does over its stub.
-        frame = BBox(0.05, 0.05, 0.95, 0.45)
-        document, frames = laid(entries, [frame, BBox(0.08, 0.08, 0.42, 0.42)])
+        # The left lane's own box is inside the frame, as c0511's stub is
+        # inside its ticket: every Zone is framed by the outer box first,
+        # and the left lane's by its own box inside it (spec 0028).
+        frame, own = BBox(0.05, 0.05, 0.95, 0.45), BBox(0.08, 0.08, 0.42, 0.42)
+        document, frames = laid(entries, [frame, own])
         assert [r.banded for r in document.regions if r.flow is Flow.COLUMNS] == [True]
-        assert frames == [frame] * len(document.zones)
+        left = [z.bbox is not None and z.bbox.right < 0.45 for z in document.zones]
+        assert frames == [(frame, own) if inside else (frame,) for inside in left]
 
 
 class TestALiftedBlockSetsNoLaneEdge:

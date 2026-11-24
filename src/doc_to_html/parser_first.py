@@ -192,8 +192,49 @@ def parted(region: Region, zones: Sequence[Zone],
     return out
 
 
+def outlined(image: Any, box: BBox) -> bool:
+    """Whether the page draws a line round a box: at `style.BORDER_EDGES` of
+    its edges, over `style.BORDER_RUN` of each, a pixel within a few of the
+    edge that is neither the box's own fill nor the ground outside it —
+    spec 0028. A fill with no line round it is painted, never outlined
+    (`Zone.outlined`): c0093's black LR-24 box, its Zone's own box once a
+    box inside a box was kept, was drawn with the house's grey border
+    round it."""
+    pixels = np.asarray(image, dtype=np.int64)
+    if pixels.ndim != 3:
+        return True
+    height, width = pixels.shape[:2]
+    left, right = round(box.left * width), round(box.right * width)
+    top, bottom = round(box.top * height), round(box.bottom * height)
+    reach = 2 * style_module.EDGE_DEPTH
+    if right - left < 4 * reach or bottom - top < 4 * reach:
+        return True
+    fill = np.median(pixels[top + reach:bottom - reach, left + reach:right - reach]
+                     .reshape(-1, 3), axis=0)
+    out = [pixels[max(0, top - 3 * reach):max(0, top - reach), left:right],
+           pixels[bottom + reach:bottom + 3 * reach, left:right],
+           pixels[top:bottom, max(0, left - 3 * reach):max(0, left - reach)],
+           pixels[top:bottom, right + reach:right + 3 * reach]]
+    rings = [o.reshape(-1, 3) for o in out if o.size]
+    if not rings:
+        return True
+    ground = np.median(np.concatenate(rings), axis=0)
+    edges = [pixels[max(0, top - reach):top + reach, left:right],
+             pixels[max(0, bottom - reach):bottom + reach, left:right],
+             pixels[top:bottom, max(0, left - reach):left + reach].transpose(1, 0, 2),
+             pixels[top:bottom, max(0, right - reach):right + reach].transpose(1, 0, 2)]
+    drawn = 0
+    for edge in edges:
+        if not edge.size:
+            continue
+        apart = np.minimum(np.abs(edge - fill).sum(axis=2), np.abs(edge - ground).sum(axis=2))
+        if (apart.max(axis=0) > style_module.SAME_COLOUR).mean() >= style_module.BORDER_RUN:
+            drawn += 1
+    return drawn >= style_module.BORDER_EDGES
+
+
 def measure(document: Document, rectified: Rectified,
-            frames: Sequence[BBox | None] = ()) -> None:
+            frames: Sequence[Sequence[BBox]] = ()) -> None:
     """Today's measuring passes over the adapter's IR, in a Conversion's
     order, on the flat picture: the furniture, the palette and the ink;
     each Zone's chrome; the type's sizes; the regions and the rules
@@ -202,8 +243,9 @@ def measure(document: Document, rectified: Rectified,
     the page breaks it (`linebreaks`); which Zone holds each rule;
     how the lines sit; how each entry is printed; each figure's
     pixels; and the tick boxes the reader does not read (`checkboxes`).
-    `frames`, for a page laid out from its skeleton, is each Zone's frame
-    from its drawn boxes (spec 0025)."""
+    `frames`, for a page laid out from its skeleton, is the drawn boxes
+    round each Zone, outermost first (spec 0025, spec 0028): the innermost
+    its frame, the rest `Zone.within`."""
     plain = rectified.plain if rectified.plain is not None else rectified.image
     document.page_px = rectified.source.width
     document.furniture = furniture.find(plain, inverted=rectified.inverted, read=rectified.image)
@@ -226,12 +268,16 @@ def measure(document: Document, rectified: Rectified,
     own = style_module.boxes_for([z.bbox for z in document.zones], drawn)
     framed = rhythm.frames(document.zones, drawn, document.regions)
     # A page laid out from its skeleton takes each Zone's frame from its
-    # drawn boxes (`adapter._Laid.frames`); a box round one Zone is its own.
-    for index, box in enumerate(frames):
-        if box is not None:
-            framed[index] = box
-            if sum(1 for other in frames if other == box) == 1:
-                own[index] = box
+    # drawn boxes (`adapter._Laid.frames`), the innermost; a box round one
+    # Zone is its own; the boxes round its frame are `Zone.within`.
+    for index, chain in enumerate(frames):
+        if chain:
+            framed[index] = chain[-1]
+            document.zones[index].within = list(chain[:-1])
+            if sum(1 for other in frames if chain[-1] in other) == 1:
+                own[index] = chain[-1]
+                if not outlined(plain, chain[-1]):
+                    document.zones[index].outlined = False
     ink = furniture.grounded(rectified.image, plain, document.furniture,
                              inverted=rectified.inverted,
                              held=[z.bbox for z in document.zones if z.bbox is not None])
@@ -504,7 +550,7 @@ def from_regions(raw: Sequence[dict[str, Any]], png: Path,
     rectified = flat(png)
     drawn = containers(rectified)
     parts = skeleton_of(raw, rectified, drawn)
-    frames: list[BBox | None] = []
+    frames: list[tuple[BBox, ...]] = []
     if parts.kind == "flat":
         document = document_of(raw, rectified.source, drawn)
     else:

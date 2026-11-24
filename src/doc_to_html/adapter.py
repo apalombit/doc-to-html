@@ -925,7 +925,6 @@ class _Laid:
         self.runs: dict[tuple[int, int], list[Zone]] = {}
         self.band = 0
         self.lanes: list[Stretch] = []
-        self.regioned: set[int] = set()
 
     def zones_of(self, blocks: Sequence[int]) -> list[Zone]:
         """Today's grouping over a run of parts. A drawn box holding two of
@@ -1011,7 +1010,6 @@ class _Laid:
                 flow=Flow.COLUMNS,
                 splits=tuple(self.left(c, part.lifted) for c in part.children[1:]),
                 banded=True))
-            self.regioned.add(id(part))
             for child in part.children:
                 self.place(child, free=False)
         else:
@@ -1030,25 +1028,24 @@ class _Laid:
                 if i not in lifted and i in self.by_index]
         return min(kept) if kept else lane.box.left
 
-    def frames(self, root: Part, zones: list[Zone]) -> list[BBox | None]:
-        """Each Zone's frame from the skeleton's drawn boxes: the outermost
-        box holding a `columns` Region, which the page's rows draw round it
-        (c0511's ticket, c0514's certificate); else the innermost box
-        holding it (c0093's fieldsets, each one Zone with its legend). A
-        Zone has one frame: a box inside such a box is not drawn."""
-        out: dict[int, BBox] = {}
-        locked: set[int] = set()
+    def frames(self, root: Part, zones: list[Zone]) -> list[tuple[BBox, ...]]:
+        """Every drawn box of the skeleton's holding each Zone, outermost
+        first — spec 0028. The innermost is the Zone's frame (c0093's
+        fieldsets, each one Zone with its legend), the rest the boxes
+        round it (`Zone.within`): a box round a `columns` Region, which
+        the page's rows draw round it (c0511's ticket, c0514's
+        certificate), and a box inside a card (c0587's fields), each
+        drawn where the page draws it. Until spec 0028 a Zone had one
+        frame, and a box inside another was not drawn, or drawn outside
+        it."""
+        out: dict[int, list[BBox]] = {id(zone): [] for zone in zones}
         for part in root.walk():
             if part.kind != "box" or part.drawn is None:
                 continue
-            outer = any(id(p) in self.regioned for p in part.walk())
             for zone in self.made[id(part)]:
-                if id(zone) in locked:
-                    continue
-                out[id(zone)] = part.drawn
-                if outer:
-                    locked.add(id(zone))
-        return [out.get(id(zone)) for zone in zones]
+                if id(zone) in out:
+                    out[id(zone)].append(part.drawn)
+        return [tuple(out[id(zone)]) for zone in zones]
 
     def stretches(self) -> list[Stretch]:
         """The page cut into stretches: each banded `columns` Region, and
@@ -1066,10 +1063,10 @@ class _Laid:
 
 
 def laid_out(raw: Sequence[Mapping[str, Any]], skeleton: Part, source: Source,
-             containers: Sequence[BBox] = ()) -> tuple[Document, list[BBox | None]]:
+             containers: Sequence[BBox] = ()) -> tuple[Document, list[tuple[BBox, ...]]]:
     """The page as the IR, its Zones grouped inside the skeleton's parts and
-    placed where it puts them (`_Laid`); and each Zone's frame from the
-    skeleton's drawn boxes, for the measuring passes to keep."""
+    placed where it puts them (`_Laid`); and the skeleton's drawn boxes
+    round each Zone, outermost first, for the measuring passes to keep."""
     regions = regions_of(raw)
     laid = _Laid(regions, containers, line_height(regions))
     zones = laid.group(skeleton)

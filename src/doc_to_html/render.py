@@ -434,6 +434,8 @@ class _Row:
     top: float | None
     bottom: float | None
     style: list[str] = field(default_factory=list)
+    box: BBox | None = None
+    """The box a frame row is drawn round (`_framed`)."""
 
     def markup(self, margin: float | None = None) -> str:
         style = list(self.style)
@@ -444,10 +446,18 @@ class _Row:
 
 
 def _shared(document: Document) -> set[BBox]:
-    """The frames more than one Zone is drawn inside — see `rhythm.frames`."""
+    """The frames more than one Zone is drawn inside — see `rhythm.frames` —
+    and every box drawn round a Zone's frame (`Zone.within`, spec 0028)."""
     counts = Counter(zone.frame for zone in document.zones
                      if zone.frame is not None)
-    return {frame for frame, count in counts.items() if count > 1}
+    return ({frame for frame, count in counts.items() if count > 1}
+            | {box for zone in document.zones for box in zone.within})
+
+
+def _chain(zone: Zone, shared: set[BBox]) -> list[BBox]:
+    """The boxes `_framed` draws round a Zone, outermost first: those round
+    its frame, and its frame where other Zones share it."""
+    return [box for box in (*zone.within, zone.frame) if box is not None and box in shared]
 
 
 def _ground(zones: list[Zone]) -> tuple[int, int, int] | None:
@@ -859,31 +869,45 @@ def _framed(rows: list[_Row], document: Document, page: _Page,
     Zones' common fill, which they then do not paint again. Its border is the
     one the page draws, where `furniture` found it — spec 0012, G3a — and
     the rules inside it are drawn between its rows.
-    """
+
+    **A box inside a box is gathered first** — spec 0028. c0587's Readers
+    and Billing fields sit in a box inside each plan's card: gathered into
+    their box, they are one row of the card, and the card is drawn round
+    them. The card's padding then reaches the inner box's edge, its fill
+    is the one its own Zones stand on, and a rule inside the inner box is
+    the inner box's."""
     anchors = furnish.anchor(document)
-    def frame_of(row: _Row) -> BBox | None:
-        frames = {zone.frame for zone in row.zones}
-        if len(frames) == 1:
-            (frame,) = frames
-            if frame in shared:
-                return frame
-        return None
+    chains = {id(zone): _chain(zone, shared) for zone in document.zones}
+    boxes = {box for chain in chains.values() for box in chain}
+    for frame in sorted(boxes, key=lambda b: ((b.right - b.left) * (b.bottom - b.top),
+                                              b.top, b.left)):
+        rows = _gathered(rows, frame, chains, document, page, anchors)
+    return rows
+
+
+def _gathered(rows: list[_Row], frame: BBox, chains: dict[int, list[BBox]],
+              document: Document, page: _Page, anchors: furnish.Anchors) -> list[_Row]:
+    """`rows` with each run whose every Zone is drawn inside `frame` gathered
+    into it (`_framed`)."""
+    def inside(row: _Row) -> bool:
+        return bool(row.zones) and all(frame in chains.get(id(zone), ())
+                                       for zone in row.zones)
 
     out: list[_Row] = []
     index = 0
     while index < len(rows):
-        frame = frame_of(rows[index])
-        if frame is None:
+        if not inside(rows[index]):
             out.append(rows[index])
             index += 1
             continue
         run = [rows[index]]
-        while index + len(run) < len(rows) and frame_of(rows[index + len(run)]) == frame:
+        while index + len(run) < len(rows) and inside(rows[index + len(run)]):
             run.append(rows[index + len(run)])
         index += len(run)
         zones = [zone for row in run for zone in row.zones]
+        own = [zone for zone in zones if chains.get(id(zone), [None])[-1] == frame]
         style = []
-        fill = _ground(zones)
+        fill = _ground(own or zones)
         if fill is not None:
             style.append(f"background:{_rgb(fill)}")
             ink = _readable_on(fill, document.style.ink if document.style else None)
@@ -891,7 +915,10 @@ def _framed(rows: list[_Row], document: Document, page: _Page,
                 style.append(f"color:{_rgb(ink)}")
         top = frame.top * page.y
         bottom = frame.bottom * page.y
-        lefts = [z.bbox.left for z in zones if z.bbox is not None]
+        inner = [row.box for row in run if row.box is not None]
+        lefts = [box.left for box in inner] + [
+            z.bbox.left for row in run if row.box is None
+            for z in row.zones if z.bbox is not None]
         side = (min(lefts) - frame.left) * page.x if lefts else 0.0
         head = run[0].top - top if run[0].top is not None else 0.0
         foot = bottom - run[-1].bottom if run[-1].bottom is not None else 0.0
@@ -899,9 +926,10 @@ def _framed(rows: list[_Row], document: Document, page: _Page,
         drawn = anchors.frames.get(frame)
         if drawn is not None:
             style.append(_line(drawn, page, None))
-        inside = [r for r in anchors.between if _within(r.bbox, frame)]
-        out.append(_Row("frame", "".join(_stack(run, page, inside, _span(zones))),
-                        zones, top, bottom, style))
+        rules = [r for r in anchors.between if _within(r.bbox, frame)
+                 and not any(_within(r.bbox, box) for box in inner)]
+        out.append(_Row("frame", "".join(_stack(run, page, rules, _span(zones))),
+                        zones, top, bottom, style, box=frame))
     return out
 
 
@@ -1971,6 +1999,9 @@ def _furnished(zone: Zone, document: Document, *,
         # Title drew with its type against the border.
         own.append(_inset(zone.frame, furnish._entries(zone), page, zone))
     frame = anchors.boxes.get(index)
+    if zone.boxed and zone.outlined is False and frame is None and not plain:
+        # Spec 0028: a box the page paints and draws no line round.
+        own.append("border-color:transparent")
     if frame is not None and not plain:
         own.append(_line(frame, page, None))
         if not zone.boxed and entries is not None:
