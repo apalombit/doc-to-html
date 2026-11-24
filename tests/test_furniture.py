@@ -464,3 +464,34 @@ class TestInkAgainstItsLocalGround:
         html = render(self.sidebar(BBox(0.0, 0.0, 0.3, 1.0)))
         assert re.search(r'<section class="[^"]*\bfilled\b', html)
         assert "grounded" not in html[:html.index('id="doc-ir"')].split("<body")[1]
+
+
+class TestALinesOwnInk:
+    """Spec 0028 — `runs`: a found rule is split where its ink breaks, so
+    two lines in line either side of a gutter (c0275's column underlines,
+    c0096's two cards' item rules) do not run across it."""
+
+    GREY = (205, 205, 205)
+
+    def page(self, gap: int) -> tuple[np.ndarray, Furniture]:
+        """A pale grey 2 px rule across 200 px of near-white paper, broken
+        by `gap` px of paper at x 100, found as one line."""
+        plain = np.full((60, 200, 3), 248, np.uint8)
+        plain[30:32, :] = self.GREY
+        plain[30:32, 100:100 + gap] = 248
+        return plain, Furniture(kind="rule", bbox=BBox(0.0, 30 / 60, 1.0, 32 / 60),
+                                color=self.GREY)
+
+    def test_a_line_broken_across_a_gutter_is_two(self) -> None:
+        plain, rule = self.page(12)
+        assert [(round(b.left * 200), round(b.right * 200))
+                for b in furniture.runs(plain, [rule], 8.0)] == [(0, 100), (112, 200)]
+
+    def test_a_faint_column_is_no_break(self) -> None:
+        plain, rule = self.page(2)
+        assert len(furniture.runs(plain, [rule], 8.0)) == 1
+
+    def test_a_dashed_line_is_kept_whole(self) -> None:
+        plain, rule = self.page(12)
+        dashed = Furniture(kind="rule", bbox=rule.bbox, color=self.GREY, style="dashed")
+        assert furniture.runs(plain, [dashed], 8.0) == [rule.bbox]

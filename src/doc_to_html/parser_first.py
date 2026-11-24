@@ -440,13 +440,15 @@ def skeleton_of(raw: Sequence[dict[str, Any]], rectified: Rectified,
                 drawn: Sequence[BBox]) -> Part:
     """The page's skeleton (spec 0025): the parser's regions cut top-down,
     on the page's content ink, rules removed and fills read against their
-    own ground."""
+    own ground; no cut through a line the page draws (spec 0028)."""
     plain = rectified.plain if rectified.plain is not None else rectified.image
     found = furniture.find(plain, inverted=rectified.inverted, read=rectified.image)
     ink = content_ink(furniture.grounded(rectified.image, plain, found,
                                          inverted=rectified.inverted))
     height, width = ink.shape[:2]
-    return skeleton(regions_of(raw), drawn, ink, (width, height))
+    rules = furniture.runs(plain, [item for item in found if item.kind == "rule"],
+                           furniture.glyph(np.asarray(ink) > 0), inverted=rectified.inverted)
+    return skeleton(regions_of(raw), drawn, ink, (width, height), rules)
 
 
 MARK = 2.0

@@ -69,7 +69,7 @@ against the CSS's 11.
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Sequence
 
 import numpy as np
@@ -84,6 +84,7 @@ from .preprocess import (
     _cv2,
     _without_vertical_rules,
     content_ink,
+    crop_origin,
     ink_bands,
     zone_pixels,
 )
@@ -926,12 +927,36 @@ def title_sizes(image: ImageArray, zones: Sequence[Zone]) -> list[float | None]:
             sizes.append(None)
             continue
         mask = type_mask(image, zone)
-        lines = type_lines(mask)
+        lines = _own_lines(image, zone, type_lines(mask))
         own = glyph_height(mask, *lines[0]) if lines else None
         size = own / body if own else None
         sizes.append(round(size, 2) if size is not None
                      and SMALLEST_EM <= size <= LARGEST_EM else None)
     return sizes
+
+
+def _own_lines(image: ImageArray, zone: Zone, lines: list[tuple[int, int]]
+               ) -> list[tuple[int, int]]:
+    """A Zone's lines, less a first one that is the foot of the line above:
+    wholly in the crop's padding above the Zone's own box, and cut by the
+    crop's top edge, running on above it — spec 0028. c0063's title,
+    `INFORMED CONSENT…`, under a line whose comma ends inside its crop's
+    padding: that 4-pixel sliver was measured as the Title, under
+    `SMALLEST_EM`, and the title kept the house size, a third of its own."""
+    if not lines or lines[0][0] > 0 or zone.bbox is None:
+        return lines
+    b = zone.bbox
+    if lines[0][1] >= int(b.top * image.shape[0]) - crop_origin(image, b)[1]:
+        return lines
+    rise = lines[0][1] - lines[0][0] + 2
+    taller = BBox(b.left, max(0.0, b.top - rise / image.shape[0]), b.right, b.bottom)
+    shift = crop_origin(image, b)[1] - crop_origin(image, taller)[1]
+    if shift <= 0:
+        return lines
+    above = type_lines(type_mask(image, replace(zone, bbox=taller)))
+    if above and above[0][0] < shift <= above[0][1]:
+        return lines[1:]
+    return lines
 
 
 def heading_sizes(image: ImageArray, zones: Sequence[Zone]) -> list[float | None]:
@@ -960,21 +985,24 @@ def heading_sizes(image: ImageArray, zones: Sequence[Zone]) -> list[float | None
     polarity turned back.
     """
     lines: list[list[float | None]] = []
+    cut: list[int] = []
     for zone in zones:
         if zone.bbox is None or zone.kind is Kind.FIGURE:
             lines.append([])
+            cut.append(0)
             continue
         mask = type_mask(image, zone)
-        lines.append([glyph_height(mask, top, bottom)
-                      for top, bottom in type_lines(mask)])
+        spans = type_lines(mask)
+        lines.append([glyph_height(mask, top, bottom) for top, bottom in spans])
+        cut.append(len(spans) - len(_own_lines(image, zone, spans)))
     measured = [height for zone_lines in lines for height in zone_lines if height]
     if not measured:
         return [None] * len(zones)
     body = float(np.median(measured))
 
     sizes: list[float | None] = []
-    for zone, zone_lines in zip(zones, lines):
-        index = 1 if zone.title else 0
+    for zone, zone_lines, skipped in zip(zones, lines, cut):
+        index = (1 if zone.title else 0) + skipped
         own = zone_lines[index] if index < len(zone_lines) else None
         heading = bool(zone.blocks) and zone.blocks[0].kind == "heading"
         size = own / body if heading and own else None

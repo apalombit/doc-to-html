@@ -4,9 +4,9 @@ GLM-OCR hands over the page's smallest blocks in a learned reading order
 and no structure (`docs/glm-ocr.md` §3). Today's adapter builds structure
 bottom-up, two blocks at a time (`adapter.groups_of`), and one wrong join
 spreads. This reads it the other way: **the page is cut into parts, one
-cut at a time, the page first**, from three signals checked against each
-other: the boxes the page draws, the empty gaps between its blocks, and
-the parser's reading order.
+cut at a time, the page first**, from four signals checked against each
+other: the boxes the page draws, the lines it draws, the empty gaps
+between its blocks, and the parser's reading order.
 
 At each part:
 
@@ -19,7 +19,12 @@ At each part:
    boxes are generous. Where no gutter is clean, one that a single block
    crosses is a candidate too, the block **lifted** to the side its
    neighbour in the parser's order stands on: a last resort, taken only
-   where every clean cut sets blocks against the order.
+   where every clean cut sets blocks against the order. **No cut runs
+   through a line the page draws** (spec 0028): a line across the gap
+   that parts the blocks on one side of it at least, and runs through
+   none, joins what the cut would part (`_Cutter._through_a_line`). A
+   drawn box's edges are not such lines (`_loose`), and a line is only
+   where its ink runs (`furniture.runs`).
 3. **The order chooses.** Each candidate cut is scored by the pairs of
    blocks it sets against the parser's order (a block of the first part
    read after one of the second), as a share of the pairs it makes; the
@@ -91,6 +96,12 @@ any gap inside an item; and how near, in lines, the items of one row start
 
 CAPTIONED = frozenset({"image", "chart", "table", "header_image", "footer_image"})
 """What a `figure_title` captions."""
+
+EDGE = 0.25
+"""How near, in lines, a line the page draws runs to a drawn box's edge
+to be that edge (`_loose`): the line finder traces a box's sides as lines
+too, and joins a row of cards' edges across the gaps between them
+(c0427's, 9 pixels apart, one line across the page)."""
 
 
 @dataclass
@@ -274,6 +285,8 @@ class _Cut:
     against: int
     """Pairs of blocks set against the parser's order."""
     lifted: tuple[int, ...] = ()
+    ruled: bool = False
+    """A line the page draws runs through it (`_Cutter._through_a_line`)."""
 
     @property
     def share(self) -> float:
@@ -296,6 +309,46 @@ def _between_drawn(units: Sequence[_Unit], start: float, end: float) -> bool:
     four was kept flat, its cards' fields read across the row."""
     edges = [u for u in units if u.box.right == start or u.box.left == end]
     return bool(edges) and all(u.drawn is not None for u in edges)
+
+
+def _covered(spans: Sequence[tuple[float, float]]) -> float:
+    """How much of a line the spans cover, overlaps counted once."""
+    total, reach = 0.0, None
+    for start, end in sorted(spans):
+        if reach is None or start > reach:
+            total += end - start
+            reach = end
+        elif end > reach:
+            total += end - reach
+            reach = end
+    return total
+
+
+def _loose(rules: Sequence[BBox], drawn: Sequence[BBox], size: tuple[int, int],
+           line: float) -> list[tuple[bool, BBox]]:
+    """The lines the page draws that are no drawn box's edge, each with
+    whether it runs down — spec 0028. A box's sides are already the
+    skeleton's signal (its containers); a line along half its length or
+    more within `EDGE` lines of drawn boxes' edges is those edges. `rules`
+    are `furniture.find`'s, 0-1 of the picture; `line` is in pixels."""
+    width, height = size
+    out = []
+    for rule in rules:
+        down = (rule.bottom - rule.top) * height > (rule.right - rule.left) * width
+        if down:
+            at, start, end = (rule.left + rule.right) / 2, rule.top, rule.bottom
+            near = EDGE * line / width
+            edges = [(b.top, b.bottom) for b in drawn for x in (b.left, b.right)
+                     if abs(x - at) <= near]
+        else:
+            at, start, end = (rule.top + rule.bottom) / 2, rule.left, rule.right
+            near = EDGE * line / height
+            edges = [(b.left, b.right) for b in drawn for y in (b.top, b.bottom)
+                     if abs(y - at) <= near]
+        on = _covered([(max(s, start), min(e, end)) for s, e in edges if e > start and s < end])
+        if on < 0.5 * (end - start):
+            out.append((down, rule))
+    return out
 
 
 def _by_position(units: Sequence[_Unit], boxes: Mapping[int, BBox]) -> int:
@@ -343,17 +396,78 @@ def _captions(regions: Sequence[Region], boxes: Mapping[int, BBox], line: float
 class _Cutter:
     def __init__(self, regions: Sequence[Region], boxes: Mapping[int, BBox],
                  sets: Mapping[tuple[int, ...], BBox], size: tuple[int, int],
-                 outlines: set[tuple[int, ...]] | None = None) -> None:
+                 outlines: set[tuple[int, ...]] | None = None,
+                 rules: Sequence[tuple[bool, BBox]] = ()) -> None:
         self.boxes = boxes
         self.sets = sets
         self.outlines = outlines or set()
+        self.rules = rules
         self.width, self.height = size
         self.line = line_height(regions) * self.height
         self.captions = _captions(regions, boxes, line_height(regions))
+        self.ruled = 0
+        """Cuts refused in the part last cut for running through a drawn line."""
 
     # -- candidates ------------------------------------------------------------
 
+    def _through_a_line(self, across: bool, first: Sequence[_Unit], second: Sequence[_Unit],
+                        start: float, end: float) -> bool:
+        """Whether a line the page draws runs through a cut — spec 0028. It
+        crosses the cut's gap and runs along units on both of its sides,
+        through none of them, parting one side's units at least, some
+        before it and some after: the page joins what the cut would part.
+        c0427's cards each draw a rule between the description and the
+        CODE, SIZE and FINISH under it; the parser's order cut the
+        Secateurs card down into a column of its words and a column of its
+        picture and FINISH, and the Dutch hoe card into a column of its
+        words and fields and one of its picture, its price apart. A cut
+        down meets a line across; a cut across a line down. A line through
+        a block (a table's rule joined across two tables) parts nothing."""
+        for down, rule in self.rules:
+            if down != across:
+                continue
+            if across:
+                lo, hi, at = rule.top, rule.bottom, (rule.left + rule.right) / 2
+            else:
+                lo, hi, at = rule.left, rule.right, (rule.top + rule.bottom) / 2
+            if not (lo < start and hi > end):
+                continue
+            sides = [self._met(side, across, at, (lo, hi)) for side in (first, second)]
+            if all(s is not None for s in sides) and any(sides):
+                return True
+        return False
+
+    def _met(self, side: Sequence[_Unit], across: bool, at: float,
+             along: tuple[float, float]) -> bool | None:
+        """How a line at `at`, running along `along`, meets a side's
+        units: None where it runs along none of them or through one;
+        else whether it parts them, one wholly before it and one wholly
+        after. A drawn box is one unit, and a line through it parts
+        nothing at this level: c0096's two checklist cards, a rule under
+        each item at the same height in both, each pair found as one
+        line across the gap between the cards."""
+        before = after = False
+        for unit in side:
+            b = unit.box
+            first, last = (b.left, b.right) if across else (b.top, b.bottom)
+            reach = (b.top, b.bottom) if across else (b.left, b.right)
+            if reach[1] <= along[0] or reach[0] >= along[1]:
+                continue
+            if first < at < last:
+                return None
+            before = before or last <= at
+            after = after or first >= at
+        if not (before or after):
+            return None
+        return before and after
+
     def _cuts(self, units: list[_Unit]) -> list[_Cut]:
+        cuts = self._candidates(units)
+        kept = [c for c in cuts if not c.ruled]
+        self.ruled = len(cuts) - len(kept)
+        return kept
+
+    def _candidates(self, units: list[_Unit]) -> list[_Cut]:
         cuts = []
         sliver = SLIVER * self.line / self.height
         for across in (True, False):
@@ -372,7 +486,8 @@ class _Cutter:
                 first = [u for u in units if span(u)[1] <= start]
                 second = [u for u in units if span(u)[0] >= end]
                 cuts.append(_Cut(across, first, second, (end - start) * scale,
-                                 _against(first, second)))
+                                 _against(first, second),
+                                 ruled=self._through_a_line(across, first, second, start, end)))
             if across or len(units) < 3:
                 continue
             for lifted in units:
@@ -390,7 +505,9 @@ class _Cutter:
                         continue
                     (first if self._side(lifted, first, second) else second).append(lifted)
                     cuts.append(_Cut(False, first, second, (end - start) * scale,
-                                     _against(first, second), lifted=lifted.blocks))
+                                     _against(first, second), lifted=lifted.blocks,
+                                     ruled=self._through_a_line(False, first, second,
+                                                                start, end)))
         return cuts
 
     def _side(self, unit: _Unit, first: list[_Unit], second: list[_Unit]) -> bool:
@@ -484,7 +601,7 @@ class _Cutter:
         cuts = sorted(self._cuts(units),
                       key=lambda c: (c.share > 0, bool(c.lifted), c.share, -c.gap))
         position = _by_position(units, self.boxes)
-        refused = []
+        refused = ["through a drawn line"] * min(self.ruled, 1)
         for cut in cuts:
             if self._parts_captions(cut):
                 refused.append("a caption from its figure")
@@ -546,14 +663,17 @@ def _grids(part: Part, across: float, down: float) -> None:
 
 
 def skeleton(regions: Sequence[Region], drawn: Sequence[BBox] = (), ink: Any | None = None,
-             size: tuple[int, int] = (1000, 1000)) -> Part:
+             size: tuple[int, int] = (1000, 1000), rules: Sequence[BBox] = ()) -> Part:
     """The page's parts, top-down. `drawn` is every box the page draws
     (`parser_first.containers`); `ink` the page's content ink, rules
     removed and fills read against their own ground; `size` the picture's
-    width and height, which turn the boxes' shares into pixels."""
+    width and height, which turn the boxes' shares into pixels; `rules`
+    the lines the page draws (`furniture.find`'s), which no cut runs
+    through (spec 0028)."""
     boxes = snapped(regions, ink)
     sets, dropped, outlines = _containers(regions, drawn, boxes)
-    cutter = _Cutter(regions, boxes, sets, size, outlines)
+    loose = _loose(rules, drawn, size, line_height(regions) * size[1]) if regions else []
+    cutter = _Cutter(regions, boxes, sets, size, outlines, loose)
     every = [r.index for r in regions]
     page = BBox(0.0, 0.0, 1.0, 1.0)
     if not every:

@@ -16,7 +16,7 @@ from doc_to_html.ir import (BBox, Cell, Document, Flow, Furniture, Kind, Look, R
                             Reading, Row, RowRole, Source, Zone)
 from doc_to_html.parser_first import readable, table_sizes, with_grids
 from doc_to_html.render import render
-from doc_to_html.skeleton import Part, check, skeleton
+from doc_to_html.skeleton import Part, _loose, check, skeleton
 
 
 def block(index: int, box: tuple[float, float, float, float], label: str = "text",
@@ -216,6 +216,60 @@ class TestThePagesEdges:
                    block(2, (0.05, 0.1, 0.95, 0.12)), block(3, (0.05, 0.2, 0.95, 0.22))]
         root = skeleton(regions)
         assert [c.blocks for c in root.children] == [(0, 1), (2, 3)]
+
+
+class TestNoCutThroughADrawnLine:
+    """Spec 0028: c0427's cards, each a rule drawn between its description
+    and its CODE, SIZE and FINISH, cut down by the parser's order."""
+
+    RULE = BBox(0.10, 0.32, 0.40, 0.321)
+
+    def card(self) -> list[Region]:
+        # Read CODE, description, SIZE, title, FINISH, picture: the cut
+        # down sets nothing against that order.
+        return [block(0, (0.10, 0.33, 0.15, 0.36)), block(1, (0.10, 0.24, 0.30, 0.31)),
+                block(2, (0.17, 0.33, 0.25, 0.36)), block(3, (0.10, 0.21, 0.20, 0.23)),
+                block(4, (0.33, 0.33, 0.40, 0.39)), block(5, (0.34, 0.21, 0.38, 0.29), "image")]
+
+    def test_a_line_across_both_columns_makes_the_card_rows(self) -> None:
+        assert skeleton(self.card()).children[0].kind == "columns"
+        root = skeleton(self.card(), rules=[self.RULE])
+        assert root.children[0].kind == "rows"
+        assert [c.blocks for c in root.children[0].children] == [(1, 3, 5), (0, 2, 4)]
+
+    def test_a_line_under_one_side_s_picture_parts_the_card_too(self) -> None:
+        # The Dutch hoe card: the line parts the words from the fields and
+        # runs under the picture.
+        regions = [block(0, (0.10, 0.21, 0.20, 0.23)), block(1, (0.10, 0.24, 0.28, 0.30)),
+                   block(2, (0.10, 0.33, 0.25, 0.36)), block(3, (0.32, 0.215, 0.38, 0.30), "image")]
+        assert skeleton(regions).children[0].kind == "columns"
+        root = skeleton(regions, rules=[self.RULE])
+        assert [c.blocks for c in root.children[0].children] == [(0, 1, 3), (2,)]
+
+    def test_a_line_through_a_block_parts_nothing(self) -> None:
+        # Two tables side by side, one rule of each found as one line.
+        regions = [block(0, (0.05, 0.1, 0.45, 0.5), "table"),
+                   block(1, (0.55, 0.1, 0.95, 0.5), "table")]
+        root = skeleton(regions, rules=[BBox(0.05, 0.3, 0.95, 0.301)])
+        assert root.children[0].kind == "columns"
+
+    def test_a_line_through_two_drawn_boxes_parts_neither(self) -> None:
+        # c0096's two checklist cards, a rule under each item at the same
+        # height in both, found as one line across the gap between them.
+        regions = []
+        for n, left in enumerate((0.05, 0.55)):
+            regions += [block(2 * n, (left, 0.10, left + 0.3, 0.12)),
+                        block(2 * n + 1, (left, 0.16, left + 0.3, 0.18))]
+        cards = [BBox(0.03, 0.08, 0.48, 0.20), BBox(0.53, 0.08, 0.98, 0.20)]
+        root = skeleton(regions, cards, rules=[BBox(0.04, 0.14, 0.97, 0.141)])
+        assert root.children[0].kind == "columns"
+
+    def test_a_drawn_box_s_edges_are_no_line(self) -> None:
+        # c0427's row of cards: their bottom edges, 9 px apart, one line.
+        cards = [BBox(0.03, 0.2, 0.25, 0.436), BBox(0.26, 0.2, 0.49, 0.436)]
+        edge = BBox(0.03, 0.435, 0.49, 0.436)
+        assert _loose([edge], cards, (1000, 1000), 20.0) == []
+        assert _loose([self.RULE], cards, (1000, 1000), 20.0) == [(False, self.RULE)]
 
 
 class TestTheCheck:

@@ -49,7 +49,7 @@ On the 11 worst opened, four faults move the whole page:
 |---|---|---|---|
 | 1 | columns drawn in steps: the second under the first, shifted right | c0317, c0541, ticket_0020 | ③a lifts a block into a lane; ⑤ |
 | 2 | a full-height sidebar starting low, or in pieces | c0516, cv_0013, c0493 | ⑤ the lane's inset; ③a cuts across an unfound fill |
-| 3 | cards losing their shape: an inner box outside its card, rows apart, one card scattered | c0587, c0427, c0595 | ⑤ one frame a Zone (c0587); ③a a card cut down by the parser's order across a rule the page draws (c0427); c0595 mended by §3 |
+| 3 | cards losing their shape: an inner box outside its card, rows apart, one card scattered | c0587, c0427, c0595 | ⑤ one frame a Zone (c0587); ③a a card cut down by the parser's order across a rule the page draws (c0427, mended by §5); c0595 mended by §3 |
 | 4 | a label-and-value grid inside a box broken: bars, a word a line, values under the wrong label | c0045, c0493 | not yet traced |
 
 Alessandro: 1 and 2 first.
@@ -140,3 +140,69 @@ None worse. **Left**: the box finder reads c0587's two field boxes as one
 drawn with the house's line (`.frame`); c0427's card, cut down across
 the rule the page draws over its fields, is cause 2 of class 3, not
 mended.
+
+## 5. Outcome — no cut through a line the page draws, 2026-11-24
+
+Alessandro: "go on with c0427 … think about setup to be general and
+robust as possible, don't assume specific document fix."
+
+**The skeleton read the page's boxes, gaps and the parser's order, and
+never its lines.** c0427's cards each draw a rule between the
+description and the CODE, SIZE and FINISH under it. The parser read the
+Secateurs card CODE, description, SIZE, title, FINISH, picture: a cut
+down set nothing against that order and won, and the card was drawn as
+a column of words beside a column of its picture and FINISH.
+
+- **A cut never runs through a drawn line** (`skeleton._Cutter._through_a_line`).
+  A line crossing the cut's gap, running along units on both sides,
+  through none of them, and parting one side's units at least (some
+  before it, some after), joins what the cut would part. A cut down
+  meets a line across, a cut across a line down. A drawn box is one
+  unit at its level: a line through it parts nothing there.
+- **A box's edges are no line** (`skeleton._loose`): the line finder
+  traces boxes' sides too, and they are already the containers' signal.
+- **A line is only where its ink runs** (`furniture.runs`). The finder
+  joins pieces of one line up to two glyphs apart, for a resampled
+  page's tilt; two lines either side of a gutter are joined the same
+  way (c0275's two column underlines, c0096's two cards' item rules,
+  each found as one line across the page). Each solid line is split
+  where its colour breaks against what lies beside it.
+- **A line the crop's edge cuts is not the Zone's** (`style._own_lines`).
+  Once c0063's heading was cut as the page sets it, its title was
+  measured on the foot of the line above, a 4-pixel sliver in the crop's
+  padding, and lost its size. A first line wholly in the padding above
+  the Zone's box, running on above the crop, is dropped. The rule
+  reaches today's pipeline; its replay is unchanged.
+
+Tried and dropped on the way: the line test on the blocks inside a
+drawn box (c0096's two checklist cards cut across, a word a line); the
+lines as the finder joins them (c0275's BUSINESS heading drawn at the
+page's right edge); the cut-line rule on any first line touching the
+crop (c0004's whole Zone, one band, dropped).
+
+All 231 dev pages drawn before and after, no model: 28 moved, each
+opened.
+
+| page | before | after | |
+|---|---|---|---|
+| c0427 | the Secateurs card a column of words beside its picture and FINISH; the Dutch hoe card's price apart; the first row twice as tall | every card as printed: picture top right, the fields in one row under the rule | **better** |
+| catalogue_0015 | prices and `each` scattered down tall cards, the Cast iron card in pieces | each card's price, unit and stock in one row under its rule; height 1.13 | **better** |
+| c0230 | the RX number under the substitution bar, the signature far below `Dr. Mahoney` | the number under its barcode, the signature beside `Dr. Mahoney` | **better** |
+| c0530 | `Card No. 0417` in a tall box beside the signature | in the foot row beside `Admits …`, as printed | **better** |
+| c0063 | the barcode alone, its number and date under the subtitle | the heading's two columns as printed, the divider between, the title at 2em | **better** |
+| c0587 | Reader's READERS and BILLING apart, BILLING far right | side by side with a divider | better, small |
+| paper_0018 | the footnote and the closing line in a row under both columns | the footnote at the left column's foot, the closing line under the table | better, small |
+| c0021, c0020, c0312, c0461, c0199, c0072, c0008 | a title or heading at the house size, or a tenth of its own | at its printed size (MOVE-IN CHECKLIST 3.3em; `4. Standard of work.` as `3.`; `Ship to / bill to` as `Vendor`) | **better** |
+| c0166, c0285, c0571 | the masthead or prices at the house size | at their size; c0285's title wraps in our wider face, c0166's `TRADE & HOME` large with it | better, small |
+| c0075 | the heading read in rows | in the page's three columns, `Attach to …` centred; the divider beside `Attachment` gone | mixed |
+| c0378 | the four card titles at one house size | three at their own, the fourth smaller than its peers | mixed |
+| c0012, c0157, c0044, c0045, c0065, c0071, c0236, c0328, c0511 | — | a few pixels | same |
+
+17 better, 2 mixed, none worse. **Left**: c0063's and c0075's short
+dividers between header columns are not drawn; card titles of one
+role still measured one by one (c0378).
+
+`tests/test_skeleton.py` `TestNoCutThroughADrawnLine`,
+`tests/test_furniture.py` `TestALinesOwnInk` and `tests/test_style.py`
+`TestALineTheCropsEdgeCuts` each fail without their fix. Today's
+pipeline: the replay of `s14-result/` 21 of 21.

@@ -866,6 +866,70 @@ def _ring(rgb: Any, ground: tuple[int, int, int], fill: _Fill,
     return float(ring), float(end - ring), colour
 
 
+RUN_GAP = 0.5
+"""The widest break, in glyphs, inside one stretch of a line's ink
+(`runs`): a resampled line's faint column, never a gutter, which is wider
+than the space between two words."""
+
+
+def runs(image: ImageArray, rules: Sequence[Furniture], unit: float, *,
+         inverted: bool = False) -> list[BBox]:
+    """Each solid rule's stretches of its own ink, a dashed or dotted one
+    whole — spec 0028. `find` joins pieces of one line up to `JOIN` glyphs
+    apart, as a resampled page's tilt steps a line across rows; two lines
+    in line either side of a gutter are joined the same way: c0275's
+    underlines of ATTENDANCE and BUSINESS, one over each column, and
+    c0096's two cards' item rules, found as single lines across the page.
+    A column, or row, of the rule's box holds its ink where a pixel in it
+    is within `SAME` twice of its colour and stands `OFF` the pixels
+    beside the line on one side at least: a faint rule (c0096's, grey on
+    near-white) is near its ground's colour too. A stretch ends at a break
+    wider than `RUN_GAP` glyphs. `image` is `Rectified.plain`; `unit` the
+    glyph."""
+    pixels = np.asarray(image)
+    if pixels.ndim != 3:
+        return [rule.bbox for rule in rules]
+    rgb = np.asarray(255 - pixels if inverted else pixels, dtype=np.int64)[:, :, ::-1]
+    height, width = rgb.shape[:2]
+    gap = max(1, int(round(RUN_GAP * unit)))
+    out: list[BBox] = []
+    for rule in rules:
+        b = rule.bbox
+        if rule.style != "solid":
+            out.append(b)
+            continue
+        x0, x1 = int(b.left * width), max(int(b.left * width) + 1, int(np.ceil(b.right * width)))
+        y0, y1 = int(b.top * height), max(int(b.top * height) + 1, int(np.ceil(b.bottom * height)))
+        down = (y1 - y0) > (x1 - x0)
+        if down:
+            # Columns of the page, read as rows of a horizontal rule.
+            view = rgb.transpose(1, 0, 2)
+            x0, x1, y0, y1 = y0, y1, x0, x1
+        else:
+            view = rgb
+        x0, x1 = max(0, x0), min(view.shape[1], x1)
+        band = view[max(0, y0 - 1):y1 + 1, x0:x1]
+        apart = np.abs(band - np.array(rule.color)).sum(axis=2)
+        line = np.take_along_axis(band, apart.argmin(axis=0)[None, :, None], axis=0)[0]
+        sides = [side for side in (view[max(0, y0 - 3):max(0, y0 - 1), x0:x1],
+                                   view[y1 + 1:y1 + 3, x0:x1]) if side.shape[0]]
+        off = np.zeros(x1 - x0, bool) if sides else np.ones(x1 - x0, bool)
+        for side in sides:
+            off |= np.abs(side - line[None]).sum(axis=2).min(axis=0) > OFF
+        held = (apart.min(axis=0) <= 2 * SAME) & off
+        origin, size = x0, (height if down else width)
+        inked = np.flatnonzero(held)
+        if not inked.size:
+            continue
+        breaks = np.flatnonzero(np.diff(inked) > gap + 1)
+        starts = [int(inked[0])] + [int(inked[n + 1]) for n in breaks]
+        ends = [int(inked[n]) + 1 for n in breaks] + [int(inked[-1]) + 1]
+        for first, end in zip(starts, ends):
+            lo, hi = (origin + first) / size, (origin + end) / size
+            out.append(BBox(b.left, lo, b.right, hi) if down else BBox(lo, b.top, hi, b.bottom))
+    return out
+
+
 def mask(furniture: Sequence[Furniture], shape: tuple[int, ...]) -> Any:
     """The pixels the furniture covers, one pixel wider all round: the page
     with its decoration masked out, for measuring its type."""
