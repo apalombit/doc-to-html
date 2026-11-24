@@ -265,7 +265,16 @@ def _over_top(item: Furniture, document: Document, out: Anchors) -> None:
     where it has one) within 0.01, spans its width within 0.005, and ends
     above its bottom; cut to the Zone's width. A Zone with a fill, Title
     bar or header bar of its own already draws what the page fills behind
-    it, and a table's or a figure's fills are `looks`' and its pixels'."""
+    it, and a table's or a figure's fills are `looks`' and its pixels'.
+
+    **A frame's top strip lies behind what the frame holds first** (spec
+    0028): the Zones of its top row, none of its others below them, and
+    each the width of its own box where the frame holds more than it; not
+    a Zone under the strip where another of the frame stands on it (c0011's
+    PART B strip, the diary's own header row, not the line under it).
+    c0045's sections each open on a teal strip across their box; every
+    Zone in the box took it, a teal bar behind each field, and its width,
+    which pressed the field beside it to a word a line."""
     box = item.bbox
     for index, zone in enumerate(document.zones):
         if (zone.bbox is None or index in out.hatches
@@ -273,10 +282,18 @@ def _over_top(item: Furniture, document: Document, out: Anchors) -> None:
                 or zone.fill is not None or zone.title_fill or zone.header_fill):
             continue
         holder = zone.frame or zone.bbox
-        if (box.left <= holder.left + 0.005 and holder.right - 0.005 <= box.right
+        if not (box.left <= holder.left + 0.005 and holder.right - 0.005 <= box.right
                 and abs(box.top - holder.top) <= 0.01 and box.bottom < holder.bottom):
-            out.bands[index] = replace(item, bbox=BBox(left=holder.left, top=box.top,
-                                                       right=holder.right, bottom=box.bottom))
+            continue
+        mates = [other.bbox for other in document.zones
+                 if other is not zone and other.bbox is not None
+                 and zone.frame is not None and other.frame == zone.frame]
+        if any(other.bottom <= zone.bbox.top for other in mates) or (
+                zone.bbox.top >= box.bottom and any(other.top < box.bottom for other in mates)):
+            continue
+        reach = zone.bbox if mates else holder
+        out.bands[index] = replace(item, bbox=BBox(left=reach.left, top=box.top,
+                                                   right=reach.right, bottom=box.bottom))
 
 
 def _entries(zone: Zone) -> list[BBox]:

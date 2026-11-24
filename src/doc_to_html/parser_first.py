@@ -40,6 +40,7 @@ import numpy as np
 from . import checkboxes, furniture, linebreaks, locate, looks, rhythm
 from . import style as style_module
 from .adapter import FIGURES, document_of, laid_out, line_height, plain, regions_of
+from .adapter import Region as Parsed
 from .ir import BBox, Cell, Document, Flow, Kind, Look, Region, RowRole, Zone
 from .orchestrator import body_px
 from .preprocess import (MIN_ROW_GAP, Rectified, _cv2, caption_band, content_ink,
@@ -513,6 +514,25 @@ def read_grids(png: Path, grids: Sequence[dict[str, Any]], *,
             for grid, answer in zip(grids, answers)]
 
 
+def _rows(content: str) -> int:
+    """A table's rows, as the reader wrote them."""
+    return len(re.findall(r"<tr[\s>]", content))
+
+
+def _printed_lines(regions: Sequence[Parsed], line: float) -> int:
+    """How many lines a grid's blocks print: their tops in rows, each row's
+    within half a line (`line`, a share of the page's height) of its first,
+    each row as many lines as its fullest block holds, a table its rows."""
+    rows: list[list[Parsed]] = []
+    for region in sorted(regions, key=lambda r: r.box.top):
+        if rows and region.box.top - rows[-1][0].box.top <= 0.5 * line:
+            rows[-1].append(region)
+        else:
+            rows.append([region])
+    return sum(max(_rows(r.content) if r.label == "table" else max(1, len(r.lines))
+                   for r in row) for row in rows)
+
+
 def _words(content: str) -> Counter[str]:
     return Counter(re.findall(r"\w+", plain(re.sub(r"<[^>]+>", " ", content)).lower()))
 
@@ -524,8 +544,15 @@ def with_grids(raw: Sequence[dict[str, Any]], grids: Sequence[dict[str, Any]]
     order. A grid the reader did not read as a table, or whose table drops
     a word its text fragments hold, keeps its regions: never a word lost to
     a second reading. A picture's content is not a printed word (c0024's
-    barcode reads as an empty code fence)."""
+    barcode reads as an empty code fence).
+
+    **Nor a line the page does not print** (spec 0028): a table of more
+    rows than the grid's blocks print lines (`_printed_lines`) has set a
+    cell on a line of its own. c0045's fields, two lines of three, read as
+    three rows of two, `Profissão` alone under `Médica de família`."""
     out = list(raw)
+    regions = {r.index: r for r in regions_of(raw)}
+    line = line_height(list(regions.values())) if regions else 0.0
     for grid in grids:
         content = str(grid.get("content", ""))
         if "<table" not in content:
@@ -535,6 +562,9 @@ def with_grids(raw: Sequence[dict[str, Any]], grids: Sequence[dict[str, Any]]
                     if int(r.get("index", 0)) in taken and r.get("label") not in FIGURES),
                    Counter())
         if held - _words(content):
+            continue
+        printed = [regions[i] for i in taken if i in regions and regions[i].label not in FIGURES]
+        if _rows(content) > _printed_lines(printed, line):
             continue
         out = [r for r in out if int(r.get("index", 0)) not in taken]
         out.append({"index": min(taken), "label": "table", "content": grid["content"],

@@ -50,7 +50,7 @@ On the 11 worst opened, four faults move the whole page:
 | 1 | columns drawn in steps: the second under the first, shifted right | c0317, c0541, ticket_0020 | ③a lifts a block into a lane; ⑤ |
 | 2 | a full-height sidebar starting low, or in pieces | c0516, cv_0013, c0493 | ⑤ the lane's inset; ③a cuts across an unfound fill |
 | 3 | cards losing their shape: an inner box outside its card, rows apart, one card scattered | c0587, c0427, c0595 | ⑤ one frame a Zone (c0587); ③a a card cut down by the parser's order across a rule the page draws (c0427, mended by §5); c0595 mended by §3 |
-| 4 | a label-and-value grid inside a box broken: bars, a word a line, values under the wrong label | c0045, c0493 | not yet traced |
+| 4 | a label-and-value grid inside a box broken: bars, a word a line, values under the wrong label | c0045, c0493 | mended by §6: a box's strip behind every field; one grid cut by the order; a reading adding a line |
 
 Alessandro: 1 and 2 first.
 
@@ -206,3 +206,71 @@ role still measured one by one (c0378).
 `tests/test_furniture.py` `TestALinesOwnInk` and `tests/test_style.py`
 `TestALineTheCropsEdgeCuts` each fail without their fix. Today's
 pipeline: the replay of `s14-result/` 21 of 21.
+
+## 6. Outcome — a grid of fields, and the strip over it, 2026-11-24
+
+Alessandro: "go for it [class 4] … keep the fix general rather than
+specific to the seen example."
+
+**Class 4 had three causes, none of them the grid's alone.**
+
+- **A box's top strip behind every Zone in the box** (`furnish._over_top`).
+  c0045's sections each open on a teal strip; every Zone sharing the
+  section's box took the strip as its own band: a teal bar behind each
+  field, and the strip's width in the field's extent, which pressed the
+  field beside it to a word a line (`Seguro / subsistema`). The strip
+  now lies behind the frame's top row alone, each Zone of it its own
+  width, and not behind a Zone under the strip where another Zone of
+  the box stands on it (c0011's diary table opens on the PART B strip;
+  the line under it took the strip, a black bar).
+- **One grid of fields cut into pieces by the parser's order**
+  (`skeleton._lattice`). c0493's six dates under their labels, three a
+  row, were cut into a row of labels, a row of dates, and a third part
+  cut down, its first column apart from a grid of the other two; placed
+  side by side, that grid lost its rows, and JUSQU'AU's date stood a row
+  below it. A run of parts whose blocks fall on shared rows (tops within
+  half a line, no block into the row under it) and shared columns (lefts
+  likewise, no cell into the next in its row) is one grid. It opens and
+  closes on a row of two cells, most of its rows hold two, and every
+  part of the run holds one: a heading over the fields, a line under
+  them, a drawn box or a row of cards is never one of them.
+- **A reading that sets a cell on a line the page does not print**
+  (`parser_first.with_grids`, `_printed_lines`). c0045's two printed
+  lines of fields were read as three rows of two, `Profissão` alone
+  under `Médica de família`. A table of more rows than its blocks print
+  lines keeps the blocks. Of the 41 recorded readings it refuses
+  c0045's alone.
+
+Tried and dropped on the way: the grid rule without its last clause
+(a grid opens and closes on a full row, most rows full). It drew c0493,
+c0045, c0071 and c0231 better, and c0305, c0335, c0347 and c0522 worse:
+a letterhead's two lines level with each other made a grid of the
+letter under it (c0305's recipient block flush left, c0335's title and
+`(a)`/`(b)` lines off their column), and a lane's last paragraph was
+drawn across the page (c0522's `INFORME`). With the clause, c0071's
+section A and B fields and c0124's `Ora` beside `Data` go back to how
+they were: each ends on a line of one column.
+
+All 231 dev pages drawn before and after, no model: 24 moved, each
+opened.
+
+| page | before | after | |
+|---|---|---|---|
+| c0045 | a teal bar behind every field; `Seguro` a word a line; `Profissão` on a line of its own; the checklist a word a line; 1.48 tall | the four sections as printed: fields in rows of three, each under its column; 1.08 | **better** |
+| c0493 | `JUSQU'AU`'s date a row below, `PRÉLÈVEMENT LE` and its date pushed right | the six dates under their labels, three a row | **better** |
+| c0231 | `CONSULTANT`, `GP`, `ALLERGIES` stacked, their values on later lines | the five labels in one row, their values under them | **better** |
+| c0011 | black bars over `Part time` / `Student`, `Mode codes`, the diary's line | each line readable on the page's ground | **better** |
+| c0096, c0199, c0219, c0299, nonlatin_0014 | a bar behind a box's first item, list line or caption | on the box's ground, as printed | **better** |
+| c0141, c0177, c0191, c0203, c0208, c0255, c0424, c0458, c0464, c0487, c0492, c0518, c0587, probe_contract, probe_flyer | — | a few pixels | same |
+
+9 better, none worse. **Left**: c0011's `11. List every journey` drawn
+under its table, not over it; c0493's fields each on a white box of its
+own; c0045's `Queixa principal` read as a heading.
+
+`tests/test_boxes.py` `test_3b_a_frames_strip_lies_behind_its_top_row_alone`,
+`test_3b_a_frames_top_row_takes_its_strip_each_its_own_width` and
+`test_3b_not_a_zone_under_the_strip_where_another_stands_on_it`;
+`tests/test_skeleton.py` `TestAGridOfFieldsIsOneGrid` and
+`test_a_table_of_more_rows_than_the_page_prints_lines_keeps_the_fragments`
+each fail without their rule. Today's pipeline: the replay of
+`s14-result/` 21 of 21.

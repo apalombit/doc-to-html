@@ -46,7 +46,9 @@ At each part:
    **flat** (several blocks, today's grouping inside it) and the reason
    recorded. A run of rows each cut into the same columns, or of columns
    each cut into the same rows, every cell of three blocks or fewer, is a
-   **grid** (a form's fields).
+   **grid** (a form's fields). **So is a run of parts whose blocks fall on
+   shared rows and columns** however the order cut them (`_lattice`,
+   spec 0028).
 
 Then `check`: every block in exactly one leaf; no two sibling parts
 overlapping on the blocks' ink; no column set against the order more
@@ -662,6 +664,114 @@ def _grids(part: Part, across: float, down: float) -> None:
     part.kind = "grid"
 
 
+def _cells_only(part: Part) -> bool:
+    """Whether a part may join a lattice: its blocks cut into rows and
+    columns only, never a drawn box, a flat part or a row of items."""
+    return (part.kind in ("block", "rows", "columns", "grid") and not part.items
+            and all(_cells_only(c) for c in part.children))
+
+
+def _lattice(run: Sequence[Part], boxes: Mapping[int, BBox], across: float,
+             down: float) -> Part | None:
+    """A run of parts whose blocks the page sets as one grid of rows and
+    columns, as a grid; None where it does not — spec 0028, class 4.
+
+    A form's fields: c0493's six dates under their labels, three a row,
+    were cut by the parser's order into a row of labels, a row of dates
+    and a third row cut down, its first column apart from a grid of the
+    other two; c0045's fields likewise. Each piece was drawn by its own
+    measure, a value under the wrong label.
+
+    The blocks' tops fall into rows, each row's within half a line of its
+    first, and no block runs into the row under it; their lefts into
+    columns, likewise; no cell holds more than `GRID_CELL` blocks, and no
+    cell runs into the next one in its row. Two rows hold two cells at
+    least, and every part of the run holds one such row: a heading over
+    the fields, or a line under them, is not one of them. **The grid opens
+    and closes on such a row, and most of its rows are such rows**: two
+    columns of lines or paragraphs whose first lines happen to stand level
+    are not one (c0305's letterhead and the letter under it, c0522's two
+    columns of terms, c0347's address beside its reference lines, a
+    lane's last line drawn across the page). A grid the check would
+    refuse (`problems`) is not made."""
+    if not all(_cells_only(p) for p in run) or (len(run) == 1 and run[0].kind != "columns"):
+        return None
+    blocks = sorted({i for p in run for i in p.blocks}, key=lambda i: (boxes[i].top, i))
+    rows: list[list[int]] = []
+    for i in blocks:
+        if rows and boxes[i].top - boxes[rows[-1][0]].top <= 0.5 * down:
+            rows[-1].append(i)
+        else:
+            rows.append([i])
+    if len(rows) < 2:
+        return None
+    tops = [boxes[row[0]].top for row in rows]
+    if any(boxes[i].bottom > below for row, below in zip(rows, tops[1:]) for i in row):
+        return None
+    edges: list[float] = []
+    for left in sorted(boxes[i].left for i in blocks):
+        if not edges or left - edges[-1] > 0.5 * across:
+            edges.append(left)
+    # Each block's column: the last edge at or left of it.
+    column = {i: max(n for n, e in enumerate(edges) if e <= boxes[i].left) for i in blocks}
+    if len(edges) < 2:
+        return None
+    out = []
+    wide = 0
+    across_of: set[int] = set()
+    for row in rows:
+        cells: dict[int, list[int]] = {}
+        for i in row:
+            cells.setdefault(column[i], []).append(i)
+        if any(len(c) > GRID_CELL for c in cells.values()):
+            return None
+        order = sorted(cells)
+        for a, b in zip(order, order[1:]):
+            if max(boxes[i].right for i in cells[a]) > min(boxes[i].left for i in cells[b]):
+                return None
+        wide += len(order) > 1
+        if len(order) > 1:
+            across_of.update(row)
+        parts = []
+        for n in order:
+            held = tuple(sorted(cells[n]))
+            parts.append(Part("block" if len(held) == 1 else "flat",
+                              _union([boxes[i] for i in held]), held))
+        out.append(Part("columns", _union([p.box for p in parts]),
+                        tuple(sorted(i for p in parts for i in p.blocks)), parts))
+    if (wide < 2 or 2 * wide < len(rows) or len(out[0].children) < 2
+            or len(out[-1].children) < 2
+            or any(not set(p.blocks) & across_of for p in run)):
+        return None
+    grid = Part("grid", _union([p.box for p in out]), tuple(sorted(blocks)), out)
+    if any(problems(p, boxes) for p in [grid, *out]):
+        return None
+    return grid
+
+
+def _lattices(part: Part, boxes: Mapping[int, BBox], across: float, down: float) -> None:
+    """Each run of a part's children that is one grid of fields, made one
+    (`_lattice`): the longest run from each child, a child alone too."""
+    for child in part.children:
+        _lattices(child, boxes, across, down)
+    kids = part.children
+    stacked = part.kind in ("rows", "page")
+    out: list[Part] = []
+    start = 0
+    while start < len(kids):
+        ends = range(len(kids), start, -1) if stacked else [start + 1]
+        for end in ends:
+            grid = _lattice(kids[start:end], boxes, across, down)
+            if grid is not None:
+                out.append(grid)
+                start = end
+                break
+        else:
+            out.append(kids[start])
+            start += 1
+    part.children = out
+
+
 def skeleton(regions: Sequence[Region], drawn: Sequence[BBox] = (), ink: Any | None = None,
              size: tuple[int, int] = (1000, 1000), rules: Sequence[BBox] = ()) -> Part:
     """The page's parts, top-down. `drawn` is every box the page draws
@@ -693,6 +803,7 @@ def skeleton(regions: Sequence[Region], drawn: Sequence[BBox] = (), ink: Any | N
     rows = [cutter.part(_units(group, sets, boxes)) for group in (heads, middle, feet) if group]
     root = Part("page", _union([p.box for p in rows]), tuple(sorted(every)), rows)
     root.note = f"{len(dropped)} drawn boxes crossing another dropped" if dropped else ""
+    _lattices(root, boxes, cutter.line / size[0], cutter.line / size[1])
     _grids(root, cutter.line / size[0], cutter.line / size[1])
     return check(root, regions, boxes, sets)
 

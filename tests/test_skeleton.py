@@ -118,6 +118,60 @@ class TestRowsOfItems:
         assert parts(root, "grid") == [(1, 2, 3, 4, 5, 6, 7, 8)]
 
 
+def fields(first: int, tops: tuple[float, ...], order: tuple[int, ...]
+           ) -> list[Region]:
+    """Rows of three fields, a block each, at these tops; numbered in `order`
+    (the parser's), row by row, left to right."""
+    spots = [(top, left) for top in tops for left in (0.36, 0.56, 0.76)]
+    return [block(first + n, (left, top, left + 0.12, top + 0.02))
+            for n, (top, left) in zip(order, spots)]
+
+
+class TestAGridOfFieldsIsOneGrid:
+    """Spec 0028, class 4: a form's fields, rows of labels and values the
+    page sets on shared columns, are one grid whichever way the parser's
+    order cut them."""
+
+    def test_rows_cut_differently_by_the_order_are_one_grid(self) -> None:
+        # c0493's six dates under their labels: the first two rows read
+        # label, label, value, label, value, value; the last two read the
+        # first column down, then the rest. Cut into a row of labels, a row
+        # of values and a third part cut down, its first column apart.
+        regions = [block(0, (0.36, 0.20, 0.80, 0.24))]
+        regions += fields(1, (0.29, 0.32), (0, 1, 3, 2, 4, 5))
+        regions += fields(7, (0.36, 0.39), (0, 2, 3, 1, 5, 4))
+        regions += [block(13, (0.36, 0.47, 0.66, 0.50))]
+        root = skeleton(regions)
+        (grid,) = [p for p in root.walk() if p.kind == "grid"]
+        assert grid.blocks == tuple(range(1, 13))
+        assert [row.blocks for row in grid.children] == [
+            (1, 2, 4), (3, 5, 6), (7, 9, 10), (8, 11, 12)]
+
+    def test_a_heading_over_the_fields_and_a_line_under_them_are_not_in_it(self) -> None:
+        regions = [block(0, (0.36, 0.25, 0.50, 0.27))]
+        regions += fields(1, (0.29, 0.32), (0, 1, 3, 2, 4, 5))
+        regions += fields(7, (0.36, 0.39), (0, 2, 3, 1, 5, 4))
+        regions += [block(13, (0.36, 0.42, 0.45, 0.44))]
+        root = skeleton(regions)
+        assert parts(root, "grid") == [tuple(range(1, 13))]
+
+    def test_two_columns_of_lines_one_running_on_are_no_grid(self) -> None:
+        # c0124, c0522: the left column's lines level with the right's, and
+        # one more under them; drawn as rows, its last line went across the
+        # page. A grid opens and closes on a row of two cells.
+        regions = [block(0, (0.05, 0.10, 0.30, 0.12)), block(1, (0.05, 0.13, 0.30, 0.15)),
+                   block(2, (0.05, 0.16, 0.30, 0.18)),
+                   block(3, (0.60, 0.10, 0.80, 0.12)), block(4, (0.60, 0.13, 0.80, 0.15))]
+        assert not parts(skeleton(regions), "grid")
+
+    def test_two_columns_of_paragraphs_level_at_the_top_are_no_grid(self) -> None:
+        # Their first lines level; the right one runs on past the left's
+        # second paragraph's top.
+        regions = [block(0, (0.05, 0.10, 0.45, 0.15)), block(1, (0.05, 0.16, 0.45, 0.21)),
+                   block(2, (0.55, 0.10, 0.95, 0.19)), block(3, (0.55, 0.20, 0.95, 0.25))]
+        assert not parts(skeleton(regions), "grid")
+
+
 class TestDrawnBoxes:
     def test_a_box_drawn_round_two_blocks_is_one_part(self) -> None:
         regions = [block(0, (0.05, 0.1, 0.45, 0.3)),
@@ -430,6 +484,13 @@ class TestAGridReadAsATable:
     def test_a_table_dropping_a_word_keeps_the_fragments(self) -> None:
         # c0024: the header's exam number, dropped by the table mode.
         table = "<table><tr><td>Name</td><td>Relationship</td></tr></table>"
+        assert with_grids(self.fragments, [self.grid(table)]) == self.fragments
+
+    def test_a_table_of_more_rows_than_the_page_prints_lines_keeps_the_fragments(self) -> None:
+        # c0045: two printed lines of fields read as three rows, the last
+        # field set alone on a line the page does not print.
+        table = ("<table><tr><td>Name</td><td>Relationship</td></tr>"
+                 "<tr><td>Peter Whitlock</td><td></td></tr><tr><td></td><td>Father</td></tr></table>")
         assert with_grids(self.fragments, [self.grid(table)]) == self.fragments
 
     def test_a_grid_holding_a_picture_larger_than_a_mark_is_not_read(self) -> None:

@@ -461,6 +461,45 @@ class TestStepThreeADrawnStripIsOneContainer:
         zone.bbox = BBox(0.74, 0.05, 1.0, 1.0)
         assert not furnish.anchor(page([zone], furniture=[STRIP])).bands
 
+    def test_3b_a_frames_strip_lies_behind_its_top_row_alone(self) -> None:
+        """Spec 0028: c0045's sections, each a box opening on a teal strip
+        over its title, its fields in rows under it. The fields took the
+        strip too: a teal bar behind each, and its width, which pressed the
+        field beside it to a word a line."""
+        section = BBox(0.0, 0.0, 1.0, 0.5)
+        strip = Furniture(kind="fill", bbox=BBox(0.0, 0.0, 1.0, 0.05), color=TEAL)
+        title = pairs((("1. IDENTIFICATION", at(0.02, 0.01, wide=0.3)), None),
+                      box=BBox(0.02, 0.01, 0.32, 0.04), frame=section, band=0)
+        left = pairs((("Insurance", at(0.02, 0.2)), ("Health, policy 0042", at(0.08, 0.2))),
+                     box=BBox(0.02, 0.2, 0.38, 0.22), frame=section, band=1)
+        right = pairs((("Contact", at(0.66, 0.2)), ("Rui Matos", at(0.72, 0.2))),
+                      box=BBox(0.66, 0.2, 0.94, 0.22), frame=section, band=1, column=1)
+        document = page([title, left, right], furniture=[strip])
+        assert list(furnish.anchor(document).bands) == [0]
+        assert _extent([right], document) == right.bbox
+
+    def test_3b_not_a_zone_under_the_strip_where_another_stands_on_it(self) -> None:
+        # c0011: the diary table opens on the strip; the line under it, set
+        # inside the table's box, took the strip and drew a black bar.
+        section = BBox(0.0, 0.0, 1.0, 0.5)
+        strip = Furniture(kind="fill", bbox=BBox(0.0, 0.0, 1.0, 0.05), color=TEAL)
+        diary = Zone(kind=Kind.TABLE, role=Role.BODY, bbox=BBox(0.02, 0.0, 0.98, 0.45),
+                     frame=section, complete=True)
+        under = pairs((("11. List every journey", at(0.02, 0.06, wide=0.4)), None),
+                      box=BBox(0.02, 0.06, 0.42, 0.08), frame=section)
+        assert not furnish.anchor(page([diary, under], furniture=[strip])).bands
+
+    def test_3b_a_frames_top_row_takes_its_strip_each_its_own_width(self) -> None:
+        section = BBox(0.0, 0.0, 1.0, 0.5)
+        strip = Furniture(kind="fill", bbox=BBox(0.0, 0.0, 1.0, 0.05), color=TEAL)
+        one = pairs((("SEAT", at(0.02, 0.07)), ("12A", at(0.02, 0.1))),
+                    box=BBox(0.02, 0.07, 0.3, 0.12), frame=section)
+        two = pairs((("GATE", at(0.6, 0.07)), ("B4", at(0.6, 0.1))),
+                    box=BBox(0.6, 0.07, 0.9, 0.12), frame=section, column=1)
+        bands = furnish.anchor(page([one, two], furniture=[strip])).bands
+        assert [(i, b.bbox.left, b.bbox.right) for i, b in bands.items()] == [
+            (0, 0.02, 0.3), (1, 0.6, 0.9)]
+
     def test_3c_a_heading_with_no_measured_size_takes_its_lines(self) -> None:
         """`BOARDING PASS`, white on teal, which `style.heading_sizes` does
         not measure."""
