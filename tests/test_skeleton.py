@@ -244,6 +244,30 @@ class TestLiftingIsALastResort:
         root = skeleton(regions)
         assert [c.blocks for c in root.children[0].children] == [(0, 1, 3), (2,)]
 
+    def test_a_block_under_both_columns_is_a_row_under_them_whatever_the_order(self) -> None:
+        # Spec 0028: c0347's closing paragraph, the width of both columns
+        # under them, read before the right one's last lines; lifted into
+        # the right lane, it was drawn there at half its width.
+        regions = [block(0, (0.05, 0.10, 0.45, 0.20), content="a\nb"),
+                   block(1, (0.05, 0.22, 0.45, 0.40), content="a\nb"),
+                   block(2, (0.55, 0.10, 0.95, 0.25), content="a\nb"),
+                   block(3, (0.05, 0.50, 0.95, 0.52)),
+                   block(4, (0.55, 0.27, 0.95, 0.45), content="a\nb")]
+        root = skeleton(regions)
+        assert [c.blocks for c in root.children[0].children] == [(0, 1, 2, 4), (3,)]
+        assert parts(root, "columns") == [(0, 1, 2, 4)]
+
+    def test_a_figure_wider_than_its_column_beside_the_other_is_lifted(self) -> None:
+        # The right column's lines run beside the figure, set in past it.
+        regions = [block(0, (0.05, 0.10, 0.45, 0.20), content="a\nb"),
+                   block(1, (0.05, 0.22, 0.60, 0.40), "image"),
+                   block(2, (0.55, 0.10, 0.95, 0.26), content="a\nb"),
+                   block(3, (0.65, 0.28, 0.95, 0.40), content="a\nb")]
+        root = skeleton(regions)
+        (lifted,) = [p for p in root.walk() if p.lifted]
+        assert lifted.lifted == (1,)
+        assert [c.blocks for c in lifted.children] == [(0, 1), (2, 3)]
+
 
 class TestASliver:
     def test_a_footer_line_a_tall_box_runs_into_is_its_own_row(self) -> None:

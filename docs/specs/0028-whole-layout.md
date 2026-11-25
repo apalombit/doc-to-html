@@ -274,3 +274,42 @@ own; c0045's `Queixa principal` read as a heading.
 `test_a_table_of_more_rows_than_the_page_prints_lines_keeps_the_fragments`
 each fail without their rule. Today's pipeline: the replay of
 `s14-result/` 21 of 21.
+
+## 7. Outcome — a block under both columns, 2026-11-25
+
+Alessandro: §3's left item, kept general.
+
+**A block lifted into a lane with nothing beside it** (`skeleton._beside`).
+A block that crosses the gutter between two columns may be lifted to
+one side, the side its neighbour in the parser's order stands on; that
+is for a figure wider than its column, the other column running beside
+it. c0347's closing paragraph, the width of both columns under them,
+and c0317's closing line were read before the right column's last
+lines, so every cut across set a block against the order and the lift
+won: each was drawn in a lane at half its width. A block is now lifted
+only where a block of the far column runs beside it; one nothing
+beside it on the far side lies in a band of its own, and the cut
+across sets it apart, even against the order. Of the 13 lifts on dev,
+8 on 7 pages had nothing beside them, and exactly those 7 moved.
+
+All 231 dev pages drawn before and after, no model; each moved page
+opened:
+
+| page | before | after | |
+|---|---|---|---|
+| c0347 | `I would value your opinion…` in the left lane, four lines | the width of the page, two lines, as printed | **better** |
+| c0317 | `Je vous prie d'agréer…` in the left lane, two lines; `8, quai Saint-Antoine` set in | one line under both columns; the address under the e-mail, as printed | **better** |
+| c0541 | the figure's caption in the chart's lane, four lines | the width of the page, three lines, as printed; 1.00 tall | **better** |
+| c0020 | `Voci non verificate…` in the left lane, two lines; the two signatures in steps | the width of the page; the signatures side by side | **better** |
+| c0230 | the `Substitution permitted…` strip half the width, two lines | the width of the page, one line | **better** |
+| c0377 | step 2's text above its title `Diseñar la prueba` | its title above its text, as printed; its numeral now at the right, as step 1's was already | **better**, small |
+| c0012 | — | `Reason for change` a row of its own in box 7; the same to the eye | same |
+
+6 better, none worse. **Left**: c0377's step numerals drawn at the
+right, not beside their steps; c0020's `Esito e firme` strip half the
+width.
+
+`tests/test_skeleton.py`
+`test_a_block_under_both_columns_is_a_row_under_them_whatever_the_order`
+fails without the rule; `test_a_figure_wider_than_its_column_beside_the_other_is_lifted`
+keeps the lift where it belongs.

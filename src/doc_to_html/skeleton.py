@@ -19,7 +19,8 @@ At each part:
    boxes are generous. Where no gutter is clean, one that a single block
    crosses is a candidate too, the block **lifted** to the side its
    neighbour in the parser's order stands on: a last resort, taken only
-   where every clean cut sets blocks against the order. **No cut runs
+   where every clean cut sets blocks against the order, and only where
+   the far column runs beside the block (`_beside`, spec 0028). **No cut runs
    through a line the page draws** (spec 0028): a line across the gap
    that parts the blocks on one side of it at least, and runs through
    none, joins what the cut would part (`_Cutter._through_a_line`). A
@@ -302,6 +303,21 @@ def _against(first: Sequence[_Unit], second: Sequence[_Unit]) -> int:
     return sum(1 for a in later for b in earlier if a > b)
 
 
+def _beside(lifted: _Unit, far: Sequence[_Unit]) -> bool:
+    """Whether a block crossing a gutter stands beside the column it is not
+    lifted to: a unit of that side runs along part of its height — spec
+    0028. A block crossing the gutter between columns that run beside it
+    (a figure wider than its column) is in them, and lifted to one side;
+    a block nothing on the far side runs beside lies in a band of its own
+    across the part, over or under the far column, and a cut across sets
+    it apart, even against the parser's order. c0347's closing paragraph,
+    the width of both columns under them, and c0317's closing line were
+    read before the right column's last lines, lifted into a lane and
+    drawn in it, at half their width."""
+    box = lifted.box
+    return any(min(u.box.bottom, box.bottom) > max(u.box.top, box.top) for u in far)
+
+
 def _between_drawn(units: Sequence[_Unit], start: float, end: float) -> bool:
     """Whether a gap down from `start` to `end` lies between drawn boxes:
     every unit that reaches it from either side is one. A `GUTTER` keeps
@@ -505,7 +521,10 @@ class _Cutter:
                     second = [u for u in rest if span(u)[0] >= end]
                     if not first or not second:
                         continue
-                    (first if self._side(lifted, first, second) else second).append(lifted)
+                    mine = self._side(lifted, first, second)
+                    if not _beside(lifted, second if mine else first):
+                        continue
+                    (first if mine else second).append(lifted)
                     cuts.append(_Cut(False, first, second, (end - start) * scale,
                                      _against(first, second), lifted=lifted.blocks,
                                      ruled=self._through_a_line(False, first, second,
