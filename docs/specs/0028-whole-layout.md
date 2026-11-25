@@ -313,3 +313,79 @@ width.
 `test_a_block_under_both_columns_is_a_row_under_them_whatever_the_order`
 fails without the rule; `test_a_figure_wider_than_its_column_beside_the_other_is_lifted`
 keeps the lift where it belongs.
+
+## 8. Outcome — a line down between two parts, 2026-11-25
+
+Alessandro: §5's left item, the short dividers, kept general.
+
+**A line the page draws down the gap between two side-by-side parts is
+drawn between them.** Measured first: of the lines down the dev pages
+that no rule drew, 51 on 25 pages stood between two Zones, short ones
+between the parts of a heading or a row of fields, long ones between
+two columns. Three causes, D2's alone (`furnish.parsed`): on today's
+pipeline the rules moved newsletter_0008, paper_0018 and ticket_0020,
+and today's pipeline stays as it is.
+
+- **A lane's divider only near its split** (`furnish._in_gutter`). A
+  line down a `columns` Region was its lanes' divider only within 3
+  hundredths of the page of the split, which is where the right lane's
+  type begins. c0366's and c0486's stand 3 and 5 hundredths left of it,
+  in the gutter, and were drawn nowhere. A line in the gutter, every
+  Zone beside it ending left of it in the lanes before and starting
+  right of it in the lanes after, is the divider.
+- **A line between two Zones of one row drawn nowhere**
+  (`furnish._after_a_gutter`, `Anchors.dividers`). A line down a
+  Zone's left was its side bar only within 2.5 ems of its type. c0075's
+  heading draws two lines between its three columns, c0049's two in its
+  frame, the title centred between them. A line in the gutter of a row,
+  through no Zone, the rows it parts running along half of it, is drawn
+  before each first Zone right of it, as its left border padded to its
+  type; a Zone set centred is centred between two. The Zone runs its
+  row's height, its start given as padding (`render._band`), so the
+  line runs as the page draws it, and on through the next row where it
+  runs down two (c0075's).
+- **A column's line ending with the shorter column** (`render._columns`).
+  A lane's border ran its own height: c0486's line stopped where the
+  right column's type does. A lane whose line the page draws to the
+  row's foot runs the row's height.
+
+**Two lines facing across a narrow empty strip are two boxes' sides**
+(`furnish._twinned`), not a line between two parts: c0153's C7 and C8
+boxes, 18 pixels apart, found as one frame round the row; each inner
+side drawn as a divider pressed C8's value under C7's in a tall box.
+
+Tried and dropped on the way: the line drawn on each row's Zone alone
+(c0075's two lines each in two pieces, the rows' gap between them); a
+lane stretched to its row's foot whatever the line's length (c0063's
+line beside the charges ran on down beside the signatures).
+
+All 231 dev pages drawn before and after, no model: 22 moved, each
+opened.
+
+| page | before | after | |
+|---|---|---|---|
+| c0075 | the heading's three columns with no line between | both lines, each down both rows; the title centred between them | **better** |
+| c0366 | the themes column and the questions with no line between | the line, down the whole page | **better** |
+| c0486 | no line between the columns | the line, down both columns | **better** |
+| c0404 | three columns, no line between | both lines | **better** |
+| c0377 | the abstract column beside the article, no line | the line, down the page | **better** |
+| c0487 | 2.1 and 2.2 side by side, no line | the line between | **better** |
+| c0093, c0429 | no line between the heading's title and its year, or its name and address | the line, the heading's height | better, small |
+| c0049 | the heading's three columns, no line | both lines down the frame; the first column a line longer, our face wider than the page's | mixed |
+| newsletter_0008, c0419, c0063, c0068, c0008, c0221, c0402, paper_0018 | a column's line ending with the shorter column | to the row's foot, as printed | better, small |
+| c0009, c0181, c0320, c0427, c0506 | — | the same pixels | same |
+
+None worse. **Left**: a column narrowed to the line the page draws
+wraps a line more where our face is wider than the page's (c0049's
+first column, c0075's `Department of the Treasury`); c0063's heading
+frame; the line under c0075's `Name(s) shown on return`, one row down.
+
+`tests/test_furniture.py`
+`test_a_rule_down_the_gutter_far_from_the_split_is_the_lanes`,
+`test_a_rule_down_a_rows_gutter_is_drawn_before_the_zone_after_it`,
+`test_two_rules_facing_across_an_empty_strip_are_boxes_sides`,
+`test_a_page_the_parser_did_not_read_keeps_its_rules_as_they_were`,
+`test_a_column_rule_to_the_rows_foot_runs_the_rows_height` and
+`test_a_rows_divider_is_the_zones_left_border_down_the_rows_height`
+each fail without their rule. Today's pipeline: the replay of
+`s14-result/` 21 of 21.

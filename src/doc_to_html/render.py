@@ -526,14 +526,25 @@ def _band(units: list[list[Zone]], document: Document, page: _Page,
     lanes = _lanes(units, document, span)
     runs = dict(_one_grid(units, document))
     indent = _indent_in_row(units[0], document, page, span) if units else 0.0
+    # Spec 0028: a unit after a rule down the row's gutter runs the row's
+    # height, so the rule does, starting its type as far down by padding.
+    drawn = furnish.anchor(document) if document.furniture else None
+    # Not one a rule is drawn under: stretched, it would draw the rule low.
+    ruled = ({id(document.zones[index]) for index in drawn.dividers
+              if index not in drawn.bottoms} if drawn is not None else set())
+    after = {position for position, unit in enumerate(units)
+             if id(unit[0]) in ruled and not unit[0].boxed and unit[0].fill is None}
     parts = []
     position = 0
     while position < len(units):
         end = runs.get(position, position + 1)
         begun = [t for t in starts[position:end] if t is not None]
         extra = []
+        if position in after:
+            extra.append("align-self:stretch")
         if first is not None and begun and min(begun) - first >= 1:
-            extra.append(f"margin-top:{_px(min(begun) - first)}")
+            down = "padding-top" if position in after else "margin-top"
+            extra.append(f"{down}:{_px(min(begun) - first)}")
         if position == 0 and indent:
             extra.append(_indented(indent, lanes, end, span, page))
         if end - position > 1:
@@ -787,7 +798,7 @@ def _extent(unit: list[Zone], document: Document) -> BBox | None:
         anchors = furnish.anchor(document)
         for by_zone in (anchors.boxes, anchors.sides, anchors.title_sides,
                         anchors.under_title, anchors.tops, anchors.bottoms,
-                        anchors.hatches, anchors.bands):
+                        anchors.hatches, anchors.bands, anchors.dividers):
             parts += [item.bbox for index, item in by_zone.items() if index in indices]
         for by_part in (anchors.blocks, anchors.pairs, anchors.rows,
                         anchors.cell_lefts, anchors.cell_tops):
@@ -1219,6 +1230,13 @@ def _columns(region: Region, zones: list[Zone], document: Document,
             inks = [z.bbox.left for z in lane if z.bbox is not None]
             gap = (min(inks) - divider.bbox.right) * page.x if inks else 0.0
             style += f";{_line(divider, page, 'left')};padding-left:{_px(gap)}"
+            # Spec 0028: a rule the page draws down to the row's foot runs
+            # the row's height, where nothing paints the lane: c0486's,
+            # down both columns; c0063's, down the charges alone, does not.
+            foot = max((z.bbox.bottom for z in zones if z.bbox is not None), default=0.0)
+            if (box is None and "background" not in style and furnish.parsed(document)
+                    and (foot - divider.bbox.bottom) * page.y <= page.body):
+                style += ";align-self:stretch"
         parts.append(f'<div class="lane" style="{style}">'
                      + "".join(_stack(stack, page, held[index], _span(lane)))
                      + "</div>")
@@ -2017,6 +2035,13 @@ def _furnished(zone: Zone, document: Document, *,
         own.append(_line(side, page, "left"))
         if not padded:
             own.append(f"padding-left:{_px((box.left - side.bbox.right) * page.x)}")
+    rule = anchors.dividers.get(index)
+    if rule is not None and box is not None:
+        # Spec 0028: a rule down a row's gutter, before the Zone right of
+        # it; a Zone set centred between two rules is centred between them.
+        own.append(_line(rule, page, "left"))
+        if not padded and zone.align != "centre":
+            own.append(f"padding-left:{_px((box.left - rule.bbox.right) * page.x)}")
     rule = anchors.tops.get(index)
     if rule is not None and entries is not None:
         own.append(_line(rule, page, "top"))
