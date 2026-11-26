@@ -9,7 +9,7 @@ import numpy as np
 from doc_to_html.adapter import ENGINE
 from doc_to_html.ir import (BBox, Block, Cell, Document, Flow, Kind, Reading, Region,
                             Source, Zone)
-from doc_to_html.parser_first import outlined, own_lines, parted
+from doc_to_html.parser_first import outlined, own_lines, parted, title_roles, without_pictures
 
 PAGE = Region(top=0.0, bottom=1.0)
 
@@ -127,3 +127,63 @@ class TestOutlined:
 
     def test_a_filled_card_with_a_line_round_it_is_outlined(self) -> None:
         assert outlined(self.picture(235, 60), self.BOX)
+
+
+def titled(title: str, size: float, *, color: tuple[int, int, int] = (30, 30, 30),
+           caps: bool = False, bold: bool | None = True) -> Zone:
+    return Zone(kind=Kind.PROSE, bbox=BBox(0.1, 0.1, 0.4, 0.2), title=title,
+                title_size=size, title_color=color, title_caps=caps, title_bold=bold)
+
+
+def titles_of(zones: list[Zone]) -> list[float | None]:
+    title_roles(Document(source=Source(path="x.png", sha256="0", width=1000, height=1000),
+                         zones=zones))
+    return [z.title_size for z in zones]
+
+
+class TestTitleRoles:
+    """Spec 0028: one size per role across a page's Titles."""
+
+    def test_titles_of_one_look_within_the_noise_are_drawn_at_one_size(self) -> None:
+        # c0378's four card titles, one size on the page.
+        assert titles_of([titled("Camp", 1.19), titled("Sea", 1.17),
+                          titled("Headlamps", 1.11), titled("Ranger", 1.11)]) == [1.14] * 4
+
+    def test_a_title_further_than_the_noise_keeps_its_size(self) -> None:
+        # c0378's pull quote over its cards, and its headline.
+        assert titles_of([titled("Quote", 1.33), titled("Camp", 1.19), titled("Sea", 1.17),
+                          titled("Headline", 1.89)]) == [1.33, 1.18, 1.18, 1.89]
+
+    def test_titles_printed_unalike_are_not_one_role(self) -> None:
+        assert titles_of([titled("A", 1.0), titled("B", 1.1, color=(200, 40, 40))]) == [1.0, 1.1]
+        assert titles_of([titled("A", 1.0), titled("B", 1.1, caps=True)]) == [1.0, 1.1]
+        assert titles_of([titled("A", 1.0), titled("B", 1.1, bold=False)]) == [1.0, 1.1]
+        assert titles_of([titled("A", 1.0), titled("B", 1.1, bold=None)]) == [1.05, 1.05]
+
+
+class TestWithoutPictures:
+    """Spec 0028: a picture beside a Zone is no part of its type."""
+
+    def test_a_picture_in_a_crops_margin_is_painted_in_its_ground(self) -> None:
+        # c0378's fourth card: grey card, the picture's edge 10 px left of the text.
+        image = np.full((200, 200, 3), 240, dtype=np.uint8)
+        image[40:120, 20:80] = 60
+        image[50:60, 90:150] = 20
+        picture = Zone(kind=Kind.FIGURE, bbox=BBox(0.1, 0.2, 0.4, 0.6))
+        text = Zone(kind=Kind.PROSE, bbox=BBox(0.45, 0.25, 0.75, 0.3))
+        out = without_pictures(image, [picture, text])
+        assert (out[40:120, 20:80] == 240).all()
+        assert (out[50:60, 90:150] == 20).all()
+
+    def test_a_zones_own_box_keeps_its_ink_where_a_picture_runs_over_it(self) -> None:
+        image = np.full((200, 200, 3), 255, dtype=np.uint8)
+        image[40:120, 20:100] = 60
+        picture = Zone(kind=Kind.FIGURE, bbox=BBox(0.1, 0.2, 0.5, 0.6))
+        text = Zone(kind=Kind.PROSE, bbox=BBox(0.4, 0.3, 0.7, 0.4))
+        out = without_pictures(image, [picture, text])
+        assert (out[60:80, 80:100] == 60).all()
+        assert (out[40:120, 20:76] == 255).all()
+
+    def test_a_page_with_no_picture_is_the_page(self) -> None:
+        image = np.zeros((10, 10, 3), dtype=np.uint8)
+        assert without_pictures(image, [Zone(kind=Kind.PROSE, bbox=BBox(0, 0, 1, 1))]) is image

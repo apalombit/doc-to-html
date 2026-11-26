@@ -13,6 +13,7 @@ import numpy as np
 
 from doc_to_html.ir import (BBox, Block, Document, Kind, Look, Role, Source, Style,
                             Zone, cell)
+from doc_to_html.adapter import ENGINE
 from doc_to_html.looks import _joined, _small_caps
 from doc_to_html.render import render
 
@@ -110,3 +111,42 @@ class TestDrawn:
         assert back.title_caps and back.face == "sans"
         look = back.blocks[0].lines[0].look
         assert look is not None and look.caps and look.face == "script"
+
+
+class TestTheParsedPagesSans:
+    """Spec 0028: a page the parser read is drawn in a sans that sets a
+    line as wide as the page's, not the system face's text cut."""
+
+    def zones(self, engine: str | None) -> list[Zone]:
+        line_ = cell("Potted brown shrimp")
+        if engine is not None:
+            line_.readings[0].engine = engine
+        return [Zone(kind=Kind.PROSE, role=Role.BODY, bbox=BBox(0.1, 0.1, 0.9, 0.3),
+                     complete=True, face="sans",
+                     blocks=[Block(kind="paragraph", lines=[line_])])]
+
+    def sans_page(self, zones: list[Zone]) -> Document:
+        document = page(zones)
+        assert document.style is not None
+        document.style.face = None
+        return document
+
+    def test_a_parsed_page_and_its_sans_zone_are_drawn_in_helvetica_neue(self) -> None:
+        html = render(self.sans_page(self.zones(ENGINE)))
+        assert "body { font-family:'Helvetica Neue'" in html
+        assert re.search(r"<section[^>]*font-family:'Helvetica Neue'", render(page(self.zones(ENGINE))))
+
+    def test_a_page_the_parser_did_not_read_keeps_the_house_face(self) -> None:
+        html = render(self.sans_page(self.zones(None)))
+        assert "Helvetica Neue" not in html[:html.index('id="doc-ir"')]
+        assert re.search(r"<section[^>]*font-family:-apple-system", render(page(self.zones(None))))
+
+    def test_a_parsed_pages_display_type_keeps_the_house_face(self) -> None:
+        zones = self.zones(ENGINE)
+        zones[0].face = None
+        zones[0].title, zones[0].title_size = "Spring term registration", 2.4
+        document = self.sans_page(zones)
+        html = render(document)
+        assert re.search(r'<h2 class="zone-title" style="[^"]*font-family:-apple-system', html)
+        zones[0].title_size = 1.2
+        assert not re.search(r'<h2 class="zone-title" style="[^"]*font-family', render(document))

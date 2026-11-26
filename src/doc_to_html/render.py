@@ -18,6 +18,7 @@ import math
 import re
 import unicodedata
 from collections import Counter
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from functools import lru_cache
@@ -150,21 +151,29 @@ figure.omitted figcaption { padding:.5em; text-align:center; }
 
 def render(document: Document, *, title: str | None = None) -> str:
     """Render the IR to a complete, self-contained HTML document."""
-    body = _body(document)
-    framed = _page_frame(document)
+    parsed = furnish.parsed(document)
+    face = _SANS.set(PARSED_SANS if parsed else OWN_FACE["sans"])
+    display = _DISPLAY.set(_page(document).body if parsed and document.style is not None
+                           and document.style.face not in FACE_CSS else None)
+    try:
+        body = _body(document)
+        framed = _page_frame(document)
 
-    heading = title or _infer_title(document) or "Document"
-    return (
-        "<!doctype html>\n"
-        '<html lang="en">\n<head>\n<meta charset="utf-8">\n'
-        '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
-        f"<title>{html.escape(heading)}</title>\n"
-        f"<style>{STYLESHEET}</style>\n"
-        f"{_style_css(document)}"
-        "</head>\n<body>\n"
-        f'<div class="doc"{framed}>\n{"".join(filter(None, body))}\n</div>\n'
-        f"{_embedded_ir(document)}\n</body>\n</html>\n"
-    )
+        heading = title or _infer_title(document) or "Document"
+        return (
+            "<!doctype html>\n"
+            '<html lang="en">\n<head>\n<meta charset="utf-8">\n'
+            '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
+            f"<title>{html.escape(heading)}</title>\n"
+            f"<style>{STYLESHEET}</style>\n"
+            f"{_style_css(document)}"
+            "</head>\n<body>\n"
+            f'<div class="doc"{framed}>\n{"".join(filter(None, body))}\n</div>\n'
+            f"{_embedded_ir(document)}\n</body>\n</html>\n"
+        )
+    finally:
+        _SANS.reset(face)
+        _DISPLAY.reset(display)
 
 
 @dataclass(frozen=True)
@@ -1454,6 +1463,8 @@ def _style_css(document: Document) -> str:
     rules.extend(_measure(document))
     if style.face in FACE_CSS:
         rules.append(f"body {{ font-family:{FACE_CSS[style.face]}; }}")
+    elif _SANS.get() != OWN_FACE["sans"]:
+        rules.append(f"body {{ font-family:{_SANS.get()}; }}")
     root = [
         f"--page-bg:{_rgb(style.page_bg)}",
         f"--ink:{_rgb(style.ink)}",
@@ -1899,7 +1910,7 @@ def _inline_style(zone: Zone,
     if zone.align in TEXT_ALIGN:
         parts.append(f"text-align:{TEXT_ALIGN[zone.align]}")
     if zone.face in OWN_FACE:
-        parts.append(f"font-family:{OWN_FACE[zone.face]}")
+        parts.append(f"font-family:{_own_face(zone.face)}")
     if extra:
         parts.append(extra)
     return f' style="{";".join(parts)}"' if parts else ""
@@ -1920,6 +1931,8 @@ def _inline_title_style(zone: Zone, extra: str = "") -> str:
         rules.append(f"background:{_rgb(zone.title_fill)}")
     if zone.title_size is not None:
         rules.append(f"font-size:{zone.title_size:.2f}em")
+    if _display(zone.title_size) and zone.face in (None, "sans"):
+        rules.append(_display(zone.title_size))
     if zone.title_align in TEXT_ALIGN:
         rules.append(f"text-align:{TEXT_ALIGN[zone.title_align]}")
     if zone.title_caps:
@@ -2738,6 +2751,51 @@ OWN_FACE = {
 """The family an entry or a Zone set in its own face is drawn in — spec
 0012, G7: a sans Zone on a serif page, the house's own; script, a joined
 hand. Quoted singly, since it is drawn in a `style` attribute."""
+
+PARSED_SANS = "'Helvetica Neue', Helvetica, Arial, sans-serif"
+"""The sans a page the parser read is drawn in — spec 0028. The house's,
+the system face, sets a line wider than the page's: at a body's size it
+is drawn in its text cut, whose letters and spaces are a tenth wider
+than at display sizes (`a` 0.55em at 12px, 0.50em at 100px, measured in
+headless Chrome). Over the 159 dev pages set in a sans, a line printed
+on the page and set again in the house face at the measured size came
+out 6% wider at the median, wider by more than 5% on 86 pages and by
+more than 10% on 23; a column the page fills to its edge then breaks a
+line the page does not. Set in Helvetica Neue, 0.99 at the median, 27
+pages and 5. The corpus's sans pages are set in Helvetica Neue,
+Helvetica, Arial and Avenir Next above all."""
+
+_SANS: ContextVar[str] = ContextVar("_SANS", default=OWN_FACE["sans"])
+"""The sans this render draws in: `PARSED_SANS` on a page the parser
+read, the house's on any other — set by `render`."""
+
+DISPLAY_PX = 18.0
+"""The size from which a parsed sans page's type keeps the house face
+(`_display`). The system face is drawn in its display cut from about
+20px, tighter than its text cut: over a pangram with its figures and
+capitals, 0.513em a letter at 14px and 0.482 at 24, where Helvetica
+Neue is 0.498 at every size (headless Chrome). The two cross at 18px.
+Set in Helvetica Neue, a headline the page prints narrow broke a line
+more on four dev pages — c0419's condensed one, c0345's light one —
+while no body text broke more anywhere."""
+
+_DISPLAY: ContextVar[float | None] = ContextVar("_DISPLAY", default=None)
+"""The body's size on a parsed page set in a sans, for `_display`; None
+on any other page — set by `render`."""
+
+
+def _own_face(face: str) -> str:
+    """The family a Zone or an entry set in its own `face` is drawn in."""
+    return _SANS.get() if face == "sans" else OWN_FACE[face]
+
+
+def _display(size: float | None) -> str:
+    """The house face, as a rule, for type drawn `size` ems of the body
+    across on a parsed sans page, where that is `DISPLAY_PX` or more."""
+    body = _DISPLAY.get()
+    if body is None or size is None or size * body < DISPLAY_PX:
+        return ""
+    return f"font-family:{OWN_FACE['sans']}"
 
 
 def _leader(row: Row, page: _Page) -> str:
@@ -4079,6 +4137,8 @@ def _look(cell: Cell | None, *, sized: bool = True, bold: bool = False,
     parts = []
     if sized and look.size is not None and abs(look.size - 1.0) >= SIZE_STEP:
         parts.append(f"font-size:calc({look.size:.2f} * var(--body, 1em))")
+        if look.face is None and _display(look.size):
+            parts.append(_display(look.size))
     if look.bold and not bold:
         parts.append("font-weight:700")
     elif bold and look.bold is False:
@@ -4088,7 +4148,7 @@ def _look(cell: Cell | None, *, sized: bool = True, bold: bool = False,
     if look.caps:
         parts.append("font-variant:small-caps")
     if look.face in OWN_FACE:
-        parts.append(f"font-family:{OWN_FACE[look.face]}")
+        parts.append(f"font-family:{_own_face(look.face)}")
     if (house is not None and look.color is not None and look.fill is None
             and _apart(look.color, house) > COLOUR_APART):
         parts.append(f"color:{_rgb(look.color)}")
@@ -4187,6 +4247,8 @@ def _block(block: Block, document: Document, spacing: str = "",
         looked = _common_look(block.lines, sized=False, bold=True, house=_house(document))
         measured = _heading_size(block)
         size = f"font-size:{measured:.2f}em" if measured else ""
+        if "font-family" not in looked:
+            size = ";".join(part for part in (size, _display(measured or 1.6)) if part)
         both = ";".join(part for part in (size, looked, spacing) if part)
         return f"<h1{_styled(both)}>{_lines(block, document, lane)}</h1>"
     looked = _common_look(block.lines, house=_house(

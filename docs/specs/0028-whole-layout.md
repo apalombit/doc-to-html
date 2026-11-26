@@ -389,3 +389,89 @@ frame; the line under c0075's `Name(s) shown on return`, one row down.
 `test_a_rows_divider_is_the_zones_left_border_down_the_rows_height`
 each fail without their rule. Today's pipeline: the replay of
 `s14-result/` 21 of 21.
+
+## 9. Outcome — one size per role across Titles, and a face as wide as the page's, 2026-11-26
+
+Alessandro: §8's left items, the card titles first (c0378), then the
+wider face, each kept general.
+
+**A page's Titles of one role are drawn at one size**
+(`parser_first.title_roles`). c0378's four card titles, one size on the
+page, measured 1.20, 1.17, 1.11 and 0.89. Two causes:
+
+- **A picture beside a Zone was measured as its type**
+  (`parser_first.without_pictures`). A Zone is measured on its crop,
+  padded so the last glyph is whole; beside a picture the pad takes in
+  the picture's edge. The fourth card's picture ran 17 columns down
+  beside its text and joined its four lines into one band, measured
+  0.89; on the first card the same edge stood left of the text, which
+  was read as centred, its title as set right. 50 dev pages have a text
+  Zone whose crop takes in a picture. Every picture's box is painted in
+  the ground round it before the type is measured, each other Zone's own
+  box put back; the rules and each Zone's chrome are measured on the
+  page as it is.
+- **Which letters a line holds moves its measure by a pixel**. Titles
+  of one look (ink within `COLOUR_APART`, capitals, bar and weight
+  alike) whose sizes lie within `SIZE_STEP` of each other are one role
+  and drawn at their median. A Title further than that is set apart by
+  the page and keeps its size: c0378's pull quote, 1.33 over cards at
+  1.11 to 1.19. Measured first: 57 dev pages print Titles of one look
+  measured within the noise of each other.
+
+Painting the pictures out uncovered a fault in the looks
+(`looks._around`): heavy capitals set tight in their box cover more of
+it than their ground, so the box's commonest colour was the letters'
+and the line was drawn on a chip of its own letters' colour. c0571's
+`BLAZE` and `STUDIO`, whose boxes had taken in the icon beside them
+until then; and already on today's dev pages c0177's `Fattura`, c0218's
+`HARBOUR SURGERY`, c0407's `VOLTARAM A TER FUMO`, c0419's `AGENDA` and
+`JE M'INSCRIS`. A ground is one piece round the letters; a colour in
+pieces is the letters, and the ground is then the box edge's.
+
+**A parsed page's sans is drawn in Helvetica Neue below 18 pixels, the
+system face above** (`render.PARSED_SANS`, `DISPLAY_PX`). Measured
+first: each dev page's located lines, set again at their measured size
+from each face's advances read off headless Chrome. The system face is
+drawn in its text cut below about 20 pixels, a tenth wider than its
+display cut; set in it, the median line of the 159 sans pages came out
+6% wider than the page's, more than 5% wider on 86 pages and more than
+10% on 23, so a line the page fills to its column's edge broke in two.
+Set in Helvetica Neue, 0.99 at the median, 27 pages and 5. At display
+sizes the order turns (0.48 em a letter against 0.50 at 24px), and in
+Helvetica Neue a headline the page prints narrow broke a line more on
+four pages (c0419's condensed one, c0345's light one), so type drawn at
+18 pixels or more keeps the system face.
+
+All 231 dev pages drawn before and after each step, no model. The
+pictures and the Titles: 99 moved, 74 drawn differently, each opened
+on the band that changed; the chip guard: 7 moved, each opened; the
+face: 163 moved, every block's line count read off headless Chrome
+before and after, a random 12 and the extremes opened.
+
+| page | before | after | |
+|---|---|---|---|
+| c0378 | the card titles at four sizes; the first card's text centred, its title set right; the article's lines broken a word early | one size; the first card set left; the lines as printed | **better** |
+| c0427 | `Kneeling pad` small and regular among bold product names; `Bulb planter`'s text justified | as its peers; set left | **better** |
+| c0236, c0439, c0504 | a subtitle drawn at headline size; a banner's title small; `Diego Lockhart` a small line set right | each at its printed size, the name a headline beside the photo | **better** |
+| c0141, c0152, c0493 | an address on a yellow highlight; a QR code and a clock read as tick boxes, `☒` printed | as printed | **better** |
+| c0177 | four field boxes drawn as one; `Fattura` white on a black chip | four boxes; `Fattura` as printed | **better** |
+| c0392 | step 5's numeral alone above a gap | 5 to 8 beside their text | **better** |
+| c0571, c0218, c0407, c0419 | a title on a chip of its own letters' colour | as printed | **better** |
+| c0075, c0085, c0544, c0253, c0194, c0345 | lines broken where the page does not break them: a table's dates and names, a form's instructions, a tip line | one line each, as printed | **better** |
+| c0093, c0486, c0377, c0124, c0133, c0391, c0543 | section heads at two sizes; a barcode's number black; a caption centred | one size; grey; set left | better, small |
+| c0493 | list items at three sizes | four of five at one size; a field label (`PRÉLÈVEMENT LE`) now breaks | mixed |
+| c0039 | `☐ 20.` | the box gone; the page's mark there is cut off | unclear |
+| the rest opened | — | — | same |
+
+Over the 163 pages the face moved, 122 blocks break a line fewer and
+none more. None worse. **Left**: c0063's six section heads still at two
+sizes, the measure parting them 0.7 against 1.0; a page set in a
+condensed face (c0419, c0443, c0166) or narrow serif (Charter,
+Palatino, against Georgia) still sets wider than ours; c0049's header
+column, which the page sets a pixel smaller than its body, wraps a line
+more; c0378's cards set their picture above their text.
+
+`tests/test_parser_first.py` `TestTitleRoles` and `TestWithoutPictures`,
+`tests/test_looks.py` `TestAGroundIsOnePiece`, `tests/test_type.py`
+`TestTheParsedPagesSans`, each failing without its rule. Today's
+pipeline: the replay of `s14-result/` 21 of 21.

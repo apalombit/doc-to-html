@@ -782,6 +782,31 @@ def _ink(pixels: ImageArray, ground: tuple[int, int, int]) -> tuple[int, int, in
     return int(core[0]), int(core[1]), int(core[2])
 
 
+PIECE = 0.5
+"""The share of a colour's pixels in a Cell's box its largest piece holds,
+under which the colour is its letters, not its ground (`_around`)."""
+
+
+def _around(pixels: ImageArray, ground: tuple[int, int, int]) -> tuple[int, int, int]:
+    """A Cell's ground: the commonest colour in its box, unless that colour
+    is in pieces — spec 0028. A ground is one piece round the letters, a
+    chip's fill too; the letters are a piece each. Heavy capitals set
+    tight in their box cover more of it than their ground does: c0571's
+    `BLAZE`, white on a dark card, and `STUDIO`, black on a white one,
+    once their boxes no longer took in the icon beside them, were each
+    read as dark type on a chip of their own letters' colour. There the
+    ground is the commonest colour of the box's edge, which runs round
+    the letters."""
+    flat = np.asarray(pixels, dtype=np.int64)
+    same = np.abs(flat - np.array(ground)).sum(axis=2) <= GROUND_SAME
+    count, labels, stats, _ = _cv2().connectedComponentsWithStats(
+        same.astype(np.uint8), connectivity=8)
+    if count <= 2 or stats[1:, 4].max() >= PIECE * same.sum():
+        return ground
+    edge = np.concatenate([flat[0], flat[-1], flat[1:-1, 0], flat[1:-1, -1]])
+    return dominant(edge)
+
+
 def _chip(rgb: ImageArray, box: tuple[int, int, int, int],
           ground: tuple[int, int, int], glyph: float) -> tuple[BBox, float] | None:
     """The chip the Cell stands on — its box, normalised, and its corner
@@ -1260,7 +1285,7 @@ def read(image: ImageArray, document: Document, *, photographed: bool = False,
                         min(height, int(np.ceil(box.bottom * height)) + 1))
                 pixels = rgb[spot[1]:spot[3], spot[0]:spot[2]]
                 if pixels.size >= 60:
-                    ground = dominant(pixels)
+                    ground = _around(pixels, dominant(pixels))
                     chip = _chip(rgb, spot, ground, body)
                     if chip is not None and _painted(ground, chip[0], zone, row, style, fills):
                         colours[id(cell)] = (_ink(pixels, ground), None, None)

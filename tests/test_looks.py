@@ -936,3 +936,26 @@ class TestALineOnStrokesAlone:
 
     def test_todays_pipeline_is_untouched(self) -> None:
         assert not looks._strokes_only(cell("ailleurs.", "fixture"))
+
+
+class TestAGroundIsOnePiece:
+    """Spec 0028: heavy type set tight in its box covers more of it than
+    its ground; the colour in pieces is the letters (`looks._around`)."""
+
+    def box(self, letters: int, ground: int, ink: int) -> np.ndarray:
+        # Five capitals, each 8 px wide with 1 px between them, filling a
+        # box padded by one pixel: the letters are most of the box.
+        pixels = np.full((14, 2 + letters * 9, 3), ground, dtype=np.uint8)
+        for at in range(letters):
+            pixels[1:13, 1 + at * 9:1 + at * 9 + 8] = ink
+        return pixels
+
+    def test_white_capitals_tight_on_a_dark_card_stand_on_the_card(self) -> None:
+        # c0571's `BLAZE`.
+        pixels = self.box(5, 30, 255)
+        assert looks.dominant(pixels) == (255, 255, 255)
+        assert looks._around(pixels, (255, 255, 255)) == (30, 30, 30)
+
+    def test_a_ground_in_one_piece_is_kept(self) -> None:
+        pixels = self.box(2, 255, 30)
+        assert looks._around(pixels, (255, 255, 255)) == (255, 255, 255)

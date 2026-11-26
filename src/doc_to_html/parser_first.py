@@ -48,7 +48,7 @@ from .preprocess import (MIN_ROW_GAP, Rectified, _cv2, caption_band, content_ink
                          header_band, ink_bands, resize_long_edge, sha256_of,
                          zone_pixels, TARGET_LONG_EDGE)
 from .ir import Source
-from .render import SIZE_STEP, render
+from .render import COLOUR_APART, SIZE_STEP, render
 from .skeleton import Part, skeleton
 from .structure import _independent, _marked, _strips, separators, structure
 from .style import CONTAINED
@@ -300,24 +300,78 @@ def measure(document: Document, rectified: Rectified,
         zone.fill, zone.title_fill, zone.header_fill, zone.boxed = (
             found.fill, found.title_fill, found.header_fill, found.bordered)
         zone.pixels = figure_pixels(rectified, zone) if zone.kind is Kind.FIGURE else None
-    sizes = style_module.heading_sizes(plain, document.zones)
+    type_ = without_pictures(plain, document.zones)
+    sizes = style_module.heading_sizes(type_, document.zones)
     for zone, size in zip(document.zones, sizes):
         for position, block in enumerate(zone.blocks):
             block.size = size if position == 0 else None
-    document.style.body_px = body_px(plain, document.zones, rectified.source.width)
-    for zone, title in zip(document.zones, style_module.title_sizes(plain, document.zones)):
+    document.style.body_px = body_px(type_, document.zones, rectified.source.width)
+    for zone, title in zip(document.zones, style_module.title_sizes(type_, document.zones)):
         zone.title_size = title
     document.separators = separators(plain, document.zones, ground=document.style.page_bg,
                                      inverted=rectified.inverted)
-    locate.locate(plain, document)
-    own_lines(plain, document)
-    cuts = linebreaks.restore(plain, document)
+    locate.locate(type_, document)
+    own_lines(type_, document)
+    cuts = linebreaks.restore(type_, document)
     furniture.place(document.furniture, document.zones)
-    rhythm.read(plain, document)
-    looks.read(plain, document, photographed=False, inverted=rectified.inverted)
+    rhythm.read(type_, document)
+    looks.read(type_, document, photographed=False, inverted=rectified.inverted)
+    title_roles(document)
     table_sizes(document)
-    checkboxes.restore(plain, document)
+    checkboxes.restore(type_, document)
     linebreaks.apart(document, cuts)
+
+
+EDGE = 2
+"""Pixels a picture's box is widened by before it is painted out
+(`without_pictures`): the parser's box sits on the picture to within a
+pixel or two, and the sliver it leaves is a column of ink."""
+
+
+def without_pictures(image: Any, zones: Sequence[Zone]) -> Any:
+    """The page with every picture painted in the ground round it, for
+    measuring type — spec 0028. Each Zone is measured on its crop, and a
+    crop is padded (`preprocess.PAD_X`, `PAD_Y`) so the last glyph is
+    whole; beside a picture the pad takes in the picture's edge, and every
+    measure of the Zone's type reads it as ink. c0378's fourth card: its
+    picture's slope, 17 columns of the crop, ran down beside the text and
+    joined its four lines into one band, so the title measured 0.89 where
+    its three peers measured 1.11 to 1.20; on the first card the same edge
+    stood left of the text and the text was read as centred. 50 dev pages
+    have a text Zone whose crop takes in a picture.
+
+    A picture's box is painted, widened by `EDGE`, in the median colour of
+    the ring just outside it, the ground it stands on (a card's fill, not
+    the page's); every other Zone's own box is then put back as it was, so
+    no type is lost where a picture's box runs over a Zone's. Separators
+    and each Zone's chrome are measured on the page as it is: a rule
+    beside a picture, and a picture's own frame, are not type."""
+    pictures = [z.bbox for z in zones if z.kind is Kind.FIGURE and z.bbox is not None]
+    if not pictures:
+        return image
+    height, width = image.shape[:2]
+    out = image.copy()
+
+    def pixels(box: BBox, grow: int) -> tuple[int, int, int, int]:
+        return (max(0, int(box.left * width) - grow), max(0, int(box.top * height) - grow),
+                min(width, int(np.ceil(box.right * width)) + grow),
+                min(height, int(np.ceil(box.bottom * height)) + grow))
+
+    for box in pictures:
+        left, top, right, bottom = pixels(box, EDGE)
+        outer = pixels(box, EDGE + 2)
+        ring = np.ones((outer[3] - outer[1], outer[2] - outer[0]), dtype=bool)
+        ring[top - outer[1]:bottom - outer[1], left - outer[0]:right - outer[0]] = False
+        around = image[outer[1]:outer[3], outer[0]:outer[2]][ring]
+        if not len(around):
+            continue
+        out[top:bottom, left:right] = np.median(around, axis=0).astype(image.dtype)
+    for zone in zones:
+        if zone.kind is Kind.FIGURE or zone.bbox is None:
+            continue
+        left, top, right, bottom = pixels(zone.bbox, 0)
+        out[top:bottom, left:right] = image[top:bottom, left:right]
+    return out
 
 
 def own_lines(image: Any, document: Document) -> int:
@@ -373,6 +427,61 @@ def own_lines(image: Any, document: Document) -> int:
                              (y0 + top + last + 1) / height)
             cut += 1
     return cut
+
+
+def title_roles(document: Document) -> None:
+    """One size per role across a page's Titles — spec 0028. A page sets
+    the Titles of one role in one size: its cards' titles, its numbered
+    sections' heads. Each is measured on its own line, from its tallest
+    glyphs (`style.GLYPH_PERCENTILE`), and which letters a line holds moves
+    that by a pixel or two: c0378's four card titles, one size on the
+    page, measured 1.11, 1.11, 1.17 and 1.19 and were drawn so.
+
+    Titles of one look — their ink within `COLOUR_APART`, in capitals or
+    not alike, on a bar or not alike, and their weight alike where both
+    are measured — are one role where their sizes lie within the
+    measure's noise, `SIZE_STEP`, of each other: taken from the smallest,
+    each group spans less than `SIZE_STEP`, and every Title of a group of
+    two or more is drawn at the group's median. A Title further from its
+    peers than the noise is set apart by the page and keeps its size:
+    c0378's pull quote, 1.33, over cards at 1.11 to 1.19 in the same ink."""
+    titled = [z for z in document.zones if z.title and z.title_size is not None]
+    looks: list[list[Zone]] = []
+    for zone in titled:
+        for group in looks:
+            if _one_look(group[0], zone):
+                group.append(zone)
+                break
+        else:
+            looks.append([zone])
+    for group in looks:
+        group.sort(key=lambda z: z.title_size or 0.0)
+        start = 0
+        while start < len(group):
+            end = start + 1
+            while (end < len(group) and (group[end].title_size or 0.0)
+                   - (group[start].title_size or 0.0) < SIZE_STEP):
+                end += 1
+            peers = group[start:end]
+            if len(peers) >= 2:
+                size = round(float(median(z.title_size or 0.0 for z in peers)), 2)
+                for zone in peers:
+                    zone.title_size = size
+            start = end
+
+
+def _one_look(one: Zone, other: Zone) -> bool:
+    """Whether two Titles are printed alike but for their size
+    (`title_roles`)."""
+    if (bool(one.title_caps) != bool(other.title_caps)
+            or (one.title_fill is None) != (other.title_fill is None)):
+        return False
+    if (one.title_bold is not None and other.title_bold is not None
+            and one.title_bold != other.title_bold):
+        return False
+    if one.title_color is None or other.title_color is None:
+        return one.title_color is other.title_color
+    return sum(abs(a - b) for a, b in zip(one.title_color, other.title_color)) < COLOUR_APART
 
 
 PEERS = 3
