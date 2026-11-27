@@ -1,0 +1,189 @@
+"""Spec 0028, §10: a parsed page drawn top-down, the page's size first.
+
+Every rule here is the render's on a page the parser read (`render._SLOTS`);
+each test fails without its rule, and the ones that render a page show
+today's pipeline drawing it as before.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable
+from typing import TypeVar
+
+import pytest
+
+from doc_to_html.adapter import ENGINE
+from doc_to_html.ir import (BBox, Block, Document, Flow, Kind, Region, Row, Source, Style,
+                            Zone, cell)
+from doc_to_html.render import (_SLOTS, _column_shares, _own_frame, _Page, _row_pitches,
+                                render)
+
+
+T = TypeVar("T")
+
+
+def prose(text: str, bbox: BBox, *, parsed: bool = True, **fields: object) -> Zone:
+    engine = ENGINE if parsed else "fixture"
+    return Zone(kind=Kind.PROSE, bbox=bbox, complete=True,
+                blocks=[Block(kind="paragraph", lines=[cell(text, engine=engine)])],
+                **fields)  # type: ignore[arg-type]
+
+
+def document(zones: list[Zone], **fields: object) -> Document:
+    fields.setdefault("regions", [Region(top=0.0, bottom=1.0)])
+    return Document(
+        source=Source(path="page.png", sha256="0", width=1000, height=1000,
+                      rectified_width=1000, rectified_height=1000),
+        style=Style(body_px=10.0), zones=zones,
+        **fields)  # type: ignore[arg-type]
+
+
+def body_of(html: str) -> str:
+    return html[html.index('<div class="doc">'):html.index('id="doc-ir"')]
+
+
+def floors(body: str) -> list[int]:
+    return [int(m) for m in re.findall(r"min-height:(\d+)px", body)]
+
+
+class TestARowHoldsItsSlot:
+    """`_Row.markup` and `_slots`: each row at least as tall as the page's
+    distance from its top to the next row's, no margin; the house's never."""
+
+    def test_the_next_row_starts_where_the_page_starts_it(self) -> None:
+        # Each drawn box starts 0.31 em above its ink and ends 0.62 below
+        # (`ABOVE_INK`, `BELOW_INK`): 96.9 to 206.2, then 246.9 to 356.2.
+        zones = [prose("one", BBox(0.1, 0.10, 0.9, 0.20), band=0),
+                 prose("two", BBox(0.1, 0.25, 0.9, 0.35), band=1)]
+        html = body_of(render(document(zones)))
+        assert floors(html) == [150, 109]
+        assert not re.search(r"margin-bottom:[1-9]", html)
+
+    def test_today_a_row_is_followed_by_a_margin(self) -> None:
+        zones = [prose("one", BBox(0.1, 0.10, 0.9, 0.20), band=0, parsed=False),
+                 prose("two", BBox(0.1, 0.25, 0.9, 0.35), band=1, parsed=False)]
+        html = body_of(render(document(zones)))
+        assert floors(html) == []
+        assert "margin-bottom:41px" in html
+
+    def test_rows_set_one_inside_another_hold_their_box_together(self) -> None:
+        """`_nested`: c0008's `8 List each property`, a line inside its
+        table's box, drawn after the table; the two hold the box they take
+        together, 96.9 to 506.2, and the next row's place, 596.9."""
+        zones = [prose("table", BBox(0.1, 0.10, 0.9, 0.50), band=0),
+                 prose("inside", BBox(0.1, 0.20, 0.9, 0.30), band=1),
+                 prose("after", BBox(0.1, 0.60, 0.9, 0.70), band=2)]
+        html = body_of(render(document(zones)))
+        assert floors(html) == [500, 109]
+        assert html.index('class="nest"') < html.index(">table<") < html.index(">inside<")
+
+
+    def test_a_frame_keeps_its_own_size_and_the_gap_below_it(self) -> None:
+        """`_Row._draws`: c0071's first box, its slot its height, drew its
+        border down across the gap to the second. The frame runs 80 to
+        300, the next row starts at 396.9."""
+        frame = BBox(0.05, 0.08, 0.55, 0.30)
+        zones = [prose("one", BBox(0.1, 0.10, 0.5, 0.15), band=0, frame=frame),
+                 prose("two", BBox(0.1, 0.20, 0.5, 0.25), band=1, frame=frame),
+                 prose("next", BBox(0.1, 0.40, 0.9, 0.50), band=2)]
+        html = body_of(render(document(zones)))
+        assert re.search(r'class="frame" style="[^"]*min-height:220px;box-sizing:border-box;'
+                         r'margin-bottom:97px"', html)
+
+
+class TestARowOfPartsKeepsThemBeside:
+    """`_beside_rows`: a unit lying within another across is stacked under
+    it; a mark beside its text, their boxes overlapping, stays beside."""
+
+    def test_a_line_inside_a_tables_box_is_its_own_row(self) -> None:
+        zones = [prose("table", BBox(0.05, 0.10, 0.95, 0.40), band=0, column=0),
+                 prose("line", BBox(0.10, 0.12, 0.50, 0.15), band=0, column=1)]
+        assert body_of(render(document(zones))).count('class="band"') == 2
+
+    def test_a_mark_overlapping_its_text_stays_beside_it(self) -> None:
+        zones = [prose("mark", BBox(0.04, 0.10, 0.08, 0.14), band=0, column=0),
+                 prose("text", BBox(0.06, 0.10, 0.50, 0.14), band=0, column=1)]
+        assert body_of(render(document(zones))).count('class="band"') == 1
+
+    def test_a_row_never_wraps(self) -> None:
+        zones = [prose("one", BBox(0.1, 0.10, 0.4, 0.20), band=0)]
+        assert ".band { flex-wrap:nowrap; }" in render(document(zones))
+
+
+class TestAZoneAcrossALaneIsNoLanes:
+    """`_crosses`: c0072's form table, read into the middle lane of the
+    Region its header set, is drawn across the page."""
+
+    LANES = [Region(top=0.0, bottom=1.0, flow=Flow.COLUMNS, splits=(0.5,))]
+
+    def zones(self, parsed: bool) -> list[Zone]:
+        return [prose("left", BBox(0.05, 0.10, 0.45, 0.20), band=0, column=0, parsed=parsed),
+                prose("right", BBox(0.55, 0.10, 0.95, 0.20), band=0, column=1, parsed=parsed),
+                prose("wide", BBox(0.05, 0.30, 0.90, 0.50), band=1, column=0, parsed=parsed)]
+
+    def test_it_is_drawn_after_the_lanes(self) -> None:
+        html = body_of(render(document(self.zones(True), regions=self.LANES)))
+        assert html.index(">right<") < html.index(">wide<")
+
+    def test_today_it_is_drawn_in_its_lane(self) -> None:
+        html = body_of(render(document(self.zones(False), regions=self.LANES)))
+        assert html.index(">wide<") < html.index(">right<")
+
+
+class TestABoxsOwnMeasures:
+    """`_own_frame`, `_column_shares`, `_row_pitches`."""
+
+    def test_a_frame_other_zones_share_is_not_a_zones_own(self) -> None:
+        frame = BBox(0.05, 0.10, 0.50, 0.90)
+        zone = prose("B", BBox(0.30, 0.80, 0.45, 0.82), boxed=True, frame=frame)
+        token = _SLOTS.set(frozenset({frame}))
+        try:
+            assert not _own_frame(zone)
+        finally:
+            _SLOTS.reset(token)
+        token = _SLOTS.set(frozenset())
+        try:
+            assert _own_frame(zone)
+        finally:
+            _SLOTS.reset(token)
+
+    def table(self, second: BBox | None, tops: tuple[float, float] = (0.10, 0.15)) -> Zone:
+        rows = [Row(cells=[cell("a", ENGINE, BBox(0.10, tops[0], 0.20, tops[0] + 0.02)),
+                           cell("b", ENGINE, BBox(0.50, tops[0], 0.60, tops[0] + 0.02))]),
+                Row(cells=[cell("c", ENGINE, BBox(0.10, tops[1], 0.20, tops[1] + 0.02)),
+                           cell("d", ENGINE, second)])]
+        return Zone(kind=Kind.TABLE, bbox=BBox(0.10, 0.10, 0.90, 0.30), complete=True,
+                    rows=rows)
+
+    def slotted(self, call: Callable[[], T]) -> T:
+        token = _SLOTS.set(frozenset())
+        try:
+            return call()
+        finally:
+            _SLOTS.reset(token)
+
+    def test_a_tables_columns_are_the_pages(self) -> None:
+        """From the middle of the gap between columns, the table's edges
+        outside: 0.10, 0.35, 0.90."""
+        zone = self.table(BBox(0.50, 0.15, 0.60, 0.17))
+        shares = self.slotted(lambda: _column_shares(zone, {}, set()))
+        assert [round(share, 4) for share in shares] == [0.3125, 0.6875]
+        assert _column_shares(zone, {}, set()) is None
+
+    def test_a_column_the_page_shows_in_one_row_of_two_has_no_width(self) -> None:
+        """c0394's newsletter, its columns the nav bar's alone."""
+        zone = self.table(None)
+        assert self.slotted(lambda: _column_shares(zone, {}, set())) is None
+
+    def test_a_tables_rows_are_at_least_the_pages(self) -> None:
+        page = _Page(y=1000.0, x=1000.0, body=10.0)
+        zone = self.table(BBox(0.50, 0.15, 0.60, 0.17))
+        assert self.slotted(lambda: _row_pitches(zone, page)) == {0: pytest.approx(50.0)}
+        assert _row_pitches(zone, page) == {}
+
+    def test_rows_the_page_does_not_set_in_order_have_no_heights(self) -> None:
+        """c0072's form, read as one table, its rows' tops 0.53 then 0.07."""
+        page = _Page(y=1000.0, x=1000.0, body=10.0)
+        zone = self.table(BBox(0.50, 0.05, 0.60, 0.07), tops=(0.10, 0.05))
+        assert self.slotted(lambda: _row_pitches(zone, page)) == {}

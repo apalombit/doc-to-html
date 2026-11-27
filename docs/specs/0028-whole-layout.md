@@ -475,3 +475,92 @@ more; c0378's cards set their picture above their text.
 `tests/test_looks.py` `TestAGroundIsOnePiece`, `tests/test_type.py`
 `TestTheParsedPagesSans`, each failing without its rule. Today's
 pipeline: the replay of `s14-result/` 21 of 21.
+
+## 10. Outcome — the page's size first, top-down, 2026-11-27
+
+Alessandro, after the whole-panel run M3-D2-panel (200 pages, 80 drawn a
+tenth or more taller than the page): "it seems an issue that should not
+happen at all in general as we control all conversion steps", and "this
+property should be top bottom: we set this up at high level in document
+first then work our way down in boxes and text which should comply with
+this constraint".
+
+**Why pages came out tall.** Measured first, on M3-D2-panel's 80 tall
+pages, each block matched to the source's by its words and the drift
+down the page split by cause: type set longer than printed (more lines,
+larger type, wider leading) made 4% of what they added; the rest was
+space the render drew round it. The render read the page top-down — the
+skeleton — and set widths from it, but built heights bottom-up: each row
+drawn, then a gap added under it, each gap from its own rule, nothing
+tying a row back to where the page sets it. The rules added space four
+ways: the house 1.75rem under the last row of every stack, at every
+level, and wherever no gap was measured (removing it alone, offline: 80
+tall pages to 39, 11 short to 18 — it had stood in for gaps nobody
+measured); space measured from the wrong box (c0040's answer boxes
+padded 464 px from their section's frame); parts the page sets side by
+side wrapped one under another; and a part read into a lane it does not
+fit.
+
+**What changed: `render` alone, on a parsed page alone (`_SLOTS`).** The
+page's size is the frame each level is drawn in, and each level below
+takes its share of it, as widths already did:
+
+| level | rule | first page |
+|---|---|---|
+| stack | every row holds its slot on the page, at least the page's distance from its top to the next row's, with no margin (`_Row.markup`); a row that draws a box keeps the box's own size and the gap as a margin (`_Row._draws`); rows the page sets one inside another hold the box they take together, drawn one after another in it (`_nested`); a stack ends at its lowest row (`_reach_of`) | c0153, cv_0013, c0071, c0369, c0532 |
+| container | a frame's or a fill's place covers what it holds (`_gathered`, `_filled`) | c0008's section 1 |
+| row of parts | never wraps (`SLOTTED_CSS`), no width reserved (`_reserved`); a unit lying within another across (`WITHIN`) is stacked under it (`_beside_rows`) | c0008's table |
+| lane | a Zone reaching across a lane's split by more than `ACROSS` is no lane's, and drawn as its own row (`_crosses`) | c0072's form |
+| box | measured only from a frame of its own (`_own_frame`); padded from all its content, its own box where some was not placed (`_reach`) | c0040, c0274 |
+| table | its columns the page's widths where the page shows each in two rows (`_column_shares`); its rows at least the page's heights where they run down the page in order (`_row_pitches`) | c0274, c0112 |
+
+Each threshold was set from the dev pages' distribution, in the empty
+band: of 976 pairs of Zones in one Band, 961 share no width, four (a
+mark beside its text) share 0.49 to 0.91 of the narrower's, eleven all
+of it; of 300 Zones reaching past a lane's split, 293 by under 0.01 of
+the page, one by 0.012, six by 0.1 or more.
+
+**Measured: all 231 dev pages drawn before and after, no model**
+(`tools/d2.py`, regions of `L5-D2-dev`), each render's height in
+headless Chrome against its picture's:
+
+| | before | after |
+|---|---|---|
+| a tenth or more taller than the page | 76 | 36 |
+| a tenth or more shorter | 7 | 0 |
+| within 5% of the page | 90 | 147 |
+| median distance from the page's height | 7.4% | 2.8% |
+| wider than the page | 5 | 1 |
+
+147 pages came closer by more than 2%, 14 went further. Keeping a drawn
+box at its own size (`_draws`) costs some of it — the median was 2.2%
+without it, a box using its gap below — and is kept: a frame's border
+across the page's gap does not look like the page.
+
+**By eye**, each page opened beside its source and the render before:
+
+| page | before | after | |
+|---|---|---|---|
+| c0072 | the whole W-9 form in the middle third of the page, 2.36 of its height | across the page, 1.34 | **better** |
+| c0008 | both tables pressed or wrapped beside a line inside their box; a gap above section 1 and above the footer | full width; the line after its table; 1.43 to 1.13 | **better** |
+| c0274 | a table's paragraph in a sliver, padded 647 px from the right | in the page's column widths; 1.36 to 1.00 | **better** |
+| c0023, c0486, c0208, c0236 | cards, sidebar headings, sections and header facts packed tighter or starting low | at the page's heights | **better** |
+| c0141 | a receipt's item rows tighter than printed, the total band 30 px high | rows at the printed height, the band in place | **better** |
+| probe_flyer | everything 0.80 of the page, the headline drawn small | the rows in place; a band left empty where the headline should stand at its size | better: the page's size, the fault where it is |
+| c0369 | a card's text pressed beside its picture | the text across the card, its picture under it in the card's room; 0.92 to 1.01 | mixed |
+| c0532, c0553, c0492, c0384, c0265, c0112 | — | headlines and prices drawn smaller or wider than printed, as before; their rows now keep the page's places, so a hole or a lower foot shows where | same |
+| probe_quiz, c0133, c0317, c0218, c0429, c0071 | — | — | same |
+| c0600 | its third card's panel below the cards | deeper; the slip's empty rows drawn short, their room left under the table | **worse**, small |
+
+**What is left** is content too big for its place, each showing where it
+is: a Zone's inner layout drawn another way (ticket_0020's four fields in
+a row drawn as a list, 1.80; c0553's prices over three lines), type set
+wider or larger than printed (c0265's and c0384's headlines in the house
+display face), and the parser's regions one inside another (c0008's line
+inside its table). Left from the plan he agreed: the check, each Zone's
+drawn top against its top on the page, naming the first where they
+part, so these surface by name, not as a page too tall.
+
+`tests/test_top_down.py`, each failing without its rule; the render's
+and D2's tests, 359. Today's pipeline: the replay of `s14-result/` 21
+of 21 byte for byte.
