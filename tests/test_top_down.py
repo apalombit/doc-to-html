@@ -184,6 +184,43 @@ class TestABoxsOwnMeasures:
         assert self.slotted(lambda: _row_pitches(zone, page)) == {0: pytest.approx(50.0)}
         assert _row_pitches(zone, page) == {}
 
+    def rows(self, tops: list[float | None], texts: list[str] | None = None) -> Zone:
+        """A table of one row per top, each row's one cell placed at its
+        top, or not placed where it is None."""
+        texts = texts or ["x"] * len(tops)
+        return Zone(kind=Kind.TABLE, bbox=BBox(0.10, 0.10, 0.90, 0.90), complete=True, rows=[
+            Row(cells=[cell(text, ENGINE, None if top is None
+                            else BBox(0.10, top, 0.20, top + 0.02))])
+            for top, text in zip(tops, texts)])
+
+    def test_rows_the_parser_did_not_place_share_the_room_round_them(self) -> None:
+        """Spec 0031, step 1: c0442's calendar, its weeks unplaced."""
+        page = _Page(y=1000.0, x=1000.0, body=10.0)
+        zone = self.rows([0.10, None, None, 0.16, 0.22])
+        assert self.slotted(lambda: _row_pitches(zone, page)) == {
+            0: pytest.approx(20.0), 1: pytest.approx(20.0), 2: pytest.approx(20.0),
+            3: pytest.approx(60.0)}
+
+    def test_a_blank_row_does_not_share_its_rooms_evenly(self) -> None:
+        """receipt_0010's dashed rules, rows of no words."""
+        page = _Page(y=1000.0, x=1000.0, body=10.0)
+        zone = self.rows([0.10, None, 0.14, 0.18], ["a", "", "b", "c"])
+        assert self.slotted(lambda: _row_pitches(zone, page)) == {2: pytest.approx(40.0)}
+
+    def test_no_unplaced_row_takes_more_room_than_the_table_shows_a_row(self) -> None:
+        """c0369's legend row, beside the picture its gap holds."""
+        page = _Page(y=1000.0, x=1000.0, body=10.0)
+        zone = self.rows([0.10, None, 0.40, 0.43])
+        assert self.slotted(lambda: _row_pitches(zone, page)) == {2: pytest.approx(30.0)}
+
+    def test_a_cells_lines_below_are_its_columns_ink(self) -> None:
+        """Spec 0031, step 2: c0253's `PATIENT` over `Kayla Jackson`."""
+        zone = self.table(BBox(0.50, 0.15, 0.60, 0.17))
+        label = zone.rows[0].cells[0]
+        label.below = [cell("Kayla Jackson", ENGINE, BBox(0.10, 0.12, 0.40, 0.14))]
+        shares = self.slotted(lambda: _column_shares(zone, {}, set()))
+        assert [round(share, 4) for share in shares] == [0.3125 + 0.125, 0.6875 - 0.125]
+
     def test_rows_the_page_does_not_set_in_order_have_no_heights(self) -> None:
         """c0072's form, read as one table, its rows' tops 0.53 then 0.07."""
         page = _Page(y=1000.0, x=1000.0, body=10.0)

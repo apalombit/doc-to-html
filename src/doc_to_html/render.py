@@ -3211,25 +3211,44 @@ def _row_pitches(zone: Zone, page: _Page) -> dict[int, float]:
     size first, one level down (spec 0028, §10). c0112's transactions,
     drawn tighter than printed, left the page's room under the table
     rather than between its rows. A row's top is the median of its
-    placed cells' tops; none for the last row, a row with no placed
-    cell, or one whose next row the page does not set lower, and none in
-    a table whose rows the page does not set top to bottom."""
+    placed cells' tops.
+
+    **A written row none of whose cells were placed sits where the placed
+    rows round it leave room** (spec 0031, step 1): the rows between two
+    placed ones share the distance between their tops evenly. c0442's
+    calendar, its first week unplaced, drew that week and the header
+    above it at their words' height, the month 272 px short. Only where
+    every row between is written, and the share is no more than the
+    tallest row the table shows between two placed rows: a blank row is
+    thinner than a written one (receipt_0010's dashed rules), and a gap
+    can hold what is drawn beside the table (c0369's legend row, beside
+    its picture). None for the rows after the last placed row, a row
+    whose next the page does not set lower, and in a table whose rows the
+    page does not set top to bottom."""
     if _SLOTS.get() is None:
         return {}
-    tops = []
+    tops: list[float | None] = []
     for row in zone.rows:
         placed = [cell.bbox.top for cell in row.cells
                   if cell.bbox is not None and cell.text.strip()]
         tops.append(float(median(placed)) if placed else None)
-    known = [top for top in tops if top is not None]
-    if any(below < top for top, below in zip(known, known[1:])):
+    known = [(position, top) for position, top in enumerate(tops) if top is not None]
+    if any(below < top for (_, top), (_, below) in zip(known, known[1:])):
         # Not the page's rows in the page's order: c0072's form, read as
         # one table, its rows' tops 0.53 then 0.07 of the page.
         return {}
     pitches = {}
-    for position, (top, below) in enumerate(zip(tops, tops[1:])):
-        if top is not None and below is not None and below > top:
-            pitches[position] = (below - top) * page.y
+    shown = [below - top for (start, top), (end, below) in zip(known, known[1:])
+             if end == start + 1 and below > top]
+    for (start, top), (end, below) in zip(known, known[1:]):
+        share = (below - top) / (end - start)
+        if below <= top or end > start + 1 and (
+                not shown or share > max(shown)
+                or not all(any(cell.text.strip() for cell in row.cells)
+                           for row in zone.rows[start + 1:end])):
+            continue
+        for position in range(start, end):
+            pitches[position] = share * page.y
     return pitches
 
 
@@ -3239,7 +3258,8 @@ def _column_shares(zone: Zone, spans: dict[tuple[int, int], int],
     parsed page (`_SLOTS`) — the page's size first, one level down (spec
     0028, §10): a column runs from the middle of the gap before its cells
     to the middle of the gap after them, measured on every cell of one
-    column, whatever its alignment, the table's own edges outside.
+    column, whatever its alignment, its lines below included, the table's
+    own edges outside.
 
     Left to the browser, a column took what its words asked for: c0274's
     `Documentation, Limitations…` row, a label column and a paragraph,
@@ -3262,8 +3282,13 @@ def _column_shares(zone: Zone, spans: dict[tuple[int, int], int],
             if ((position, column) in spans or cell.bbox is None or not cell.text.strip()
                     or (cell.span is not None and cell.span[1] > 1)):
                 continue
-            lefts[column].append(cell.bbox.left)
-            rights[column].append(cell.bbox.right)
+            # Spec 0031, step 2: a cell's lines below it are its ink too —
+            # c0253's `PATIENT` over `Kayla Jackson`, whose column was cut
+            # at the label's right and its value wrapped.
+            boxes = [line.bbox for line in (cell, *cell.below)
+                     if line.bbox is not None and line.text.strip()]
+            lefts[column].append(min(box.left for box in boxes))
+            rights[column].append(max(box.right for box in boxes))
     if not any(lefts):
         return None
     # A column's place is the page's where the page shows it in two rows,
