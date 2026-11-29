@@ -1,6 +1,6 @@
 # Each part in the room the page gives it: its place, its spacing, its width
 
-**Status: started 2026-11-29.** Alessandro asked for it after spec 0029
+**Status: shipped 2026-11-29.** Alessandro asked for it after spec 0029
 shipped: "can we then fix the 2-3-5 cohesively to have a robust general
 improvement in this regards? keep 4 separate if not related", then
 "write spec 0030 and start working on it". Branch `layout`, arm D2
@@ -374,3 +374,7 @@ and dropped (§7).
 - **height the render adds in its own margins, outside every row**,
   kept apart from this spec (§1): c0492's rule above its first row
   inside the page frame; c0516, c0187, c0364, c0529.
+
+**Shipped — Alessandro, 2026-11-29: "Ship it".** Next, his word the same
+day: spec 0031, the tables — above all those whose cells the parser did
+not place.
