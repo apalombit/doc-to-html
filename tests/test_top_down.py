@@ -16,8 +16,9 @@ import pytest
 from doc_to_html.adapter import ENGINE
 from doc_to_html.ir import (BBox, Block, Document, Flow, Kind, Region, Row, Source, Style,
                             Zone, cell)
-from doc_to_html.render import (_SLOTS, _column_shares, _own_frame, _Page, _row_pitches,
-                                render)
+from doc_to_html.projection import project
+from doc_to_html.render import (_SLOTS, FIT_JS, _column_shares, _own_frame, _Page,
+                                _row_pitches, render)
 
 
 T = TypeVar("T")
@@ -187,3 +188,78 @@ class TestABoxsOwnMeasures:
         page = _Page(y=1000.0, x=1000.0, body=10.0)
         zone = self.table(BBox(0.50, 0.05, 0.60, 0.07), tops=(0.10, 0.05))
         assert self.slotted(lambda: _row_pitches(zone, page)) == {}
+
+
+class TestARightSetPartLeavesTheOthersTheirWidth:
+    """`_band`: on a parsed page a row never wraps, so the part set flush
+    right, as wide as its content, could take the whole row — c0409's
+    title, one line wide, squeezed its chip to nothing. Each part beside
+    it keeps the width the page prints it at."""
+
+    def zones(self, parsed: bool) -> list[Zone]:
+        return [prose("chip", BBox(0.05, 0.05, 0.20, 0.12), band=0, column=0, parsed=parsed),
+                prose("Title", BBox(0.40, 0.05, 0.95, 0.20), band=0, column=1,
+                      parsed=parsed, align="right")]
+
+    def test_the_part_beside_it_keeps_its_printed_width(self) -> None:
+        html = body_of(render(document(self.zones(True))))
+        assert "min-width:16.7%" in html   # 0.15 of the row's 0.90
+        assert "flex:0 1 auto;margin-left:auto" in html
+
+    def test_today_it_has_no_floor(self) -> None:
+        html = body_of(render(document(self.zones(False))))
+        assert "min-width" not in html
+        assert "flex:0 1 auto;margin-left:auto" in html
+
+
+LINE = "A line the page prints once and we draw it once"
+
+
+def drawn_lines(html: str, first: str) -> int:
+    """How many lines the block starting `first` is drawn in, in Chrome."""
+    seen = project(html, width=1000, detail=True, label="fit")
+    return next(block.lines for block in seen.blocks if block.text.startswith(first))
+
+
+class TestEveryLineAsPrinted:
+    """`_lines` and `FIT_JS`: a parsed block held to as many lines as the
+    page prints it in, its type brought down until it takes no more."""
+
+    def placed(self, *lines: tuple[str, BBox]) -> Zone:
+        zone = prose(lines[0][0], lines[0][1])
+        zone.blocks[0].lines = [cell(text, ENGINE, box) for text, box in lines]
+        return zone
+
+    def test_a_block_is_marked_with_its_printed_lines(self) -> None:
+        zone = self.placed(("one", BBox(0.1, 0.10, 0.9, 0.112)), ("two", BBox(0.1, 0.13, 0.9, 0.142)))
+        html = render(document([zone]))
+        assert '<span data-lines="2">' in body_of(html)
+        assert FIT_JS in html
+
+    def test_a_block_with_a_line_the_page_does_not_place_is_not(self) -> None:
+        """c0522's conditions, a paragraph the parser gave as one entry."""
+        zone = self.placed(("one", BBox(0.1, 0.10, 0.9, 0.112)))
+        zone.blocks[0].lines.append(cell("two", engine=ENGINE))
+        assert "data-lines=" not in body_of(render(document([zone])))
+
+    def test_a_block_with_two_printed_lines_in_one_entry_is_not(self) -> None:
+        """c0545's headline: two printed lines the parser gave as one
+        entry, its box 1.8 of its size tall — held to one line, it was
+        drawn on one, smaller than printed."""
+        line = "Active Week at Netherby Baths"
+        assert 'data-lines="1"' in body_of(render(document(
+            [self.placed((line, BBox(0.1, 0.10, 0.9, 0.113)))])))
+        assert "data-lines=" not in body_of(render(document(
+            [self.placed((line, BBox(0.1, 0.10, 0.9, 0.118)))])))
+
+    def test_today_no_block_is_marked(self) -> None:
+        html = render(document([prose("one", BBox(0.1, 0.10, 0.9, 0.20), parsed=False)]))
+        assert "data-lines" not in html and FIT_JS not in html
+
+    def test_a_line_printed_once_is_drawn_once(self) -> None:
+        """Its box as wide as its ink, the type a little wider than the
+        page's: drawn in two lines without the fit, in one with it."""
+        html = render(document([self.placed((LINE, BBox(0.1, 0.10, 0.29, 0.112)))],
+                               page_px=1000))
+        assert drawn_lines(html.replace(FIT_JS, ""), "A line") == 2
+        assert drawn_lines(html, "A line") == 1

@@ -170,6 +170,7 @@ def render(document: Document, *, title: str | None = None) -> str:
             f"{_style_css(document)}"
             "</head>\n<body>\n"
             f'<div class="doc"{framed}>\n{"".join(filter(None, body))}\n</div>\n'
+            f"{FIT_JS if parsed else ''}"
             f"{_embedded_ir(document)}\n</body>\n</html>\n"
         )
     finally:
@@ -586,6 +587,7 @@ def _band(units: list[list[Zone]], document: Document, page: _Page,
               if index not in drawn.bottoms} if drawn is not None else set())
     after = {position for position, unit in enumerate(units)
              if id(unit[0]) in ruled and not unit[0].boxed and unit[0].fill is None}
+    setting_right = len(units) > 1 and len(units[-1]) == 1 and units[-1][0].align == "right"
     parts = []
     position = 0
     while position < len(units):
@@ -608,6 +610,14 @@ def _band(units: list[list[Zone]], document: Document, page: _Page,
             position = end
             continue
         unit = units[position]
+        # Spec 0028, §11: on a parsed page a row never wraps, so the unit
+        # set flush right, sized to its content, could take the whole row
+        # from those beside it (c0409's chip squeezed to nothing by its
+        # one-line title); each of them keeps the width the page prints.
+        if (position < len(units) - 1 and setting_right and _SLOTS.get() is not None
+                and span is not None and (box := _unit_box(unit)) is not None):
+            share = (box.right - box.left) / max(span[1] - span[0], 1e-6)
+            extra.append(f"min-width:{min(share, 1.0) * 100:.1f}%")
         if (len(units) > 1 and position == len(units) - 1
                 and len(unit) == 1 and unit[0].align == "right"):
             extra.append("flex:0 1 auto;margin-left:auto")
@@ -3143,6 +3153,53 @@ SLOTTED_CSS = ".band { flex-wrap:nowrap; }"
 parts of a row stay side by side."""
 
 
+FIT_STEP = 0.02
+"""How much of its size a block's type gives up at each step of `FIT_JS`."""
+
+FIT_FLOOR = 0.7
+"""The least share of its size `FIT_JS` sets a block's type at. A block
+that still runs to more lines than the page prints there is left as it was:
+its count, or its room, is not the page's. Measured over the 231 dev pages
+with no floor: of 231 blocks fitted, 219 come to rest at 0.7 or more; the
+thin tail below mixes a size measured wrong (c0571's `MOST LOVED`, drawn at
+28 px over 9 px of ink) with a count the page does not hold (c0409's
+three-line title, one entry) and a face or a box narrower than the page's
+(c0427's Georgia against a narrower serif)."""
+
+FIT_JS = f"""<script>
+window.addEventListener('load', function () {{
+  function lines(el) {{
+    var count = 0, rects = el.getClientRects();
+    for (var i = 0; i < rects.length; i++) if (rects[i].width > 0) count++;
+    return count;
+  }}
+  var all = document.querySelectorAll('[data-lines]');
+  for (var i = 0; i < all.length; i++) {{
+    var el = all[i], printed = +el.getAttribute('data-lines');
+    if (lines(el) <= printed) continue;
+    var look = getComputedStyle(el), size = parseFloat(look.fontSize),
+        body = parseFloat(look.getPropertyValue('--body')), scale = 1, held = false;
+    while (!held && scale - {FIT_STEP} >= {FIT_FLOOR} - 1e-9) {{
+      scale -= {FIT_STEP};
+      el.style.fontSize = size * scale + 'px';
+      if (body) el.style.setProperty('--body', body * scale + 'px');
+      held = lines(el) <= printed;
+    }}
+    if (held) el.setAttribute('data-fit', scale.toFixed(2));
+    else {{ el.style.fontSize = ''; el.style.removeProperty('--body'); }}
+  }}
+}});
+</script>
+"""
+"""Spec 0028, §11: every line as printed, its type sized to fit its box
+(`docs/agents/review-criteria.md`, 4). Each block of a page drawn top-down
+is marked with the lines the page prints it in (`_lines`); where the
+browser sets it in more, its type comes down `FIT_STEP` at a time until it
+takes no more, or is left as it was at `FIT_FLOOR`. Measured in the page,
+so it holds for whatever face, weight, size and room the block is drawn
+in; on `load`, once every picture beside it has its size."""
+
+
 def _own_face(face: str) -> str:
     """The family a Zone or an entry set in its own `face` is drawn in."""
     return _SANS.get() if face == "sans" else OWN_FACE[face]
@@ -4790,6 +4847,38 @@ disputed cell renders wrapped in a `<span>` and the hyphen is then inside it.
 
 def _lines(block: Block, document: Document, lane: _Lane | None = None,
            ink: tuple[int, int, int] | None = None) -> str:
+    """The block's lines (`_line_markup`); on a page the parser read, held
+    to as many lines as the page prints — spec 0028, §11: `data-lines`,
+    which `FIT_JS` sets the type to."""
+    markup = _line_markup(block, document, lane, ink)
+    printed = [line for line in block.lines if line.display != "cap"]
+    if _SLOTS.get() is None or not printed or not all(
+            _one_line(line, block, _page(document)) for line in printed):
+        return markup
+    return f'<span data-lines="{len(printed)}">{markup}</span>'
+
+
+ONE_LINE = 1.6
+"""How many of its size an entry's box stands at most, to be one printed
+line (`_one_line`). Over the 231 dev pages' 5,664 placed entries, a line's
+box stands 0.7 to 1.3 of its size, few stand 1.4 to 1.5, fewest 1.6, and
+from 1.7 the entries the parser gave two or more lines as one: c0545's
+headline 1.8, c0409's three-line title 2.8."""
+
+
+def _one_line(line: Cell, block: Block, page: _Page) -> bool:
+    """Whether an entry is one printed line, so its block can be held to
+    the count (`_lines`). Not where the parser gave it no box — a paragraph
+    as one entry, c0522's conditions — nor where its box stands more than
+    `ONE_LINE` of its size: how many lines it is printed in is not known."""
+    if line.bbox is None:
+        return False
+    size = (line.look.size if line.look is not None and line.look.size else _drawn_size(block))
+    return (line.bbox.bottom - line.bbox.top) * page.y <= ONE_LINE * size * page.body
+
+
+def _line_markup(block: Block, document: Document, lane: _Lane | None = None,
+                 ink: tuple[int, int, int] | None = None) -> str:
     """The block's lines, reflowed unless its kind keeps them.
 
     **Reflowing must not delete the per-line Cells** — they are what a

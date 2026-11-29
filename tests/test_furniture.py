@@ -246,6 +246,16 @@ class TestWhatDrawsEachRecord:
         anchors = furnish.anchor(document([zone("x", BBox(0.2, 0.2, 0.8, 0.8))], [frame]))
         assert anchors.page is frame
 
+    def test_a_frame_with_a_zone_outside_it_is_not_the_pages(self) -> None:
+        """Spec 0028, §11, c0066: the form's border, as large as a page's,
+        its letterhead above it — drawn as the page's, it set the page's
+        top margin at the form's top, 145 px below the letterhead."""
+        frame = Furniture(kind="frame", bbox=BBox(0.01, 0.12, 0.99, 0.99),
+                          thickness=0.002, color=(0, 0, 0))
+        zones = [zone("Marrowfield", BBox(0.02, 0.01, 0.50, 0.05)),
+                 zone("x", BBox(0.2, 0.2, 0.8, 0.8), band=1)]
+        assert furnish.anchor(document(zones, [frame])).page is None
+
 
 def body_of(html: str) -> str:
     return html[html.index('<div class="doc"'):html.index('id="doc-ir"')]

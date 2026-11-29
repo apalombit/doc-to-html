@@ -202,11 +202,15 @@ def _same_box(one: BBox, other: BBox, scale: _Scale) -> bool:
 def _frame(item: Furniture, document: Document, counts: dict[BBox, int],
            out: Anchors) -> None:
     box = item.bbox
-    if _area(box) >= PAGE_FRAME:
+    scale = _scale(document)
+    # Spec 0028, §11: the page's border holds the page. A frame as large
+    # with a Zone outside it is a box on the page (c0066's form, its
+    # letterhead above it), drawn as one, or not at all.
+    if _area(box) >= PAGE_FRAME and all(_holds(box, zone.bbox, scale)
+                                        for zone in document.zones if zone.bbox is not None):
         if out.page is None or _area(box) > _area(out.page.bbox):
             out.page = item
         return
-    scale = _scale(document)
     for index, zone in enumerate(document.zones):
         if zone.frame is not None and _same_box(zone.frame, box, scale):
             if counts.get(zone.frame, 0) > 1:

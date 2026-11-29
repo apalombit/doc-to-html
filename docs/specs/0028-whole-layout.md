@@ -564,3 +564,96 @@ part, so these surface by name, not as a page too tall.
 `tests/test_top_down.py`, each failing without its rule; the render's
 and D2's tests, 359. Today's pipeline: the replay of `s14-result/` 21
 of 21 byte for byte.
+
+## 11. Outcome — every line as printed, 2026-11-29
+
+Alessandro, on §10's result: "anything we can do to improve further
+since is still too tall in some cases?", then "go — keep implementation
+simple and stable without page specific assumptions to work more
+generally even if not optimal for each fix".
+
+**Why pages were still tall.** Measured on §10's 36 dev pages still a
+tenth or more taller than the page, each Zone's drawn height against
+its height on the page: 41% of what they added is text drawn on more
+lines than printed, on 26 of the 36. Of the 83 blocks drawn in more
+lines than printed (words matched to the source's), 48 are in type
+drawn more than 5% wider than printed, word for word (a face wider than
+the page's, or a size measured too large: c0072's headings 1.57 times),
+and 31 at the printed width with no room to spare, their box ending at
+their ink. Spacing between lines is not it: over 550 blocks of three or
+more lines, drawn 0.97 of the page's at the median. Two faults besides:
+c0066's page began 145 px down, a border round its form taken for the
+page's, its letterhead above it; and §10's row that never wraps let a
+part set flush right, as wide as its one-line content, squeeze the part
+beside it — c0409's chip to nothing, c0545's label to a word a line.
+Every picture on the 231 pages was measured: c0409's the only one.
+
+**What changed: `render` and `furnish`, on a parsed page alone.**
+
+| rule | where | first page |
+|---|---|---|
+| a block whose every entry is one printed line is marked with how many lines the page prints it in, and on `load` its type comes down `FIT_STEP` at a time until it takes no more, or is left as it was at `FIT_FLOOR` | `_lines`, `_one_line`, `FIT_JS` | c0574's card values |
+| in a row with a part set flush right, each part beside it is at least as wide as the page prints it | `_band` | c0409, c0545 |
+| a frame as large as the page is the page's only if it holds every Zone | `furnish._frame` | c0066 |
+
+The fit is measured in the page, in the browser, rather than from a
+table of each face's letter widths the render would add up: a table
+would have to repeat every rule that sets a face, a weight, a size or a
+spacing, and the browser already knows. The checks read sizes from
+headless Chrome, so they read the fitted type. A part set right kept its
+lane at first; on c0065 and c0208 the lane, as wide as the right-set
+header's ink, broke `DL-217` at its hyphen, so the floor went to the
+parts beside it instead.
+
+Each threshold from the dev pages: `FIT_FLOOR` 0.7 — drawn with no
+floor, 219 of the 231 blocks fitted came to rest at 0.7 or more, and
+the thin tail below mixed a size measured wrong (c0571's `MOST LOVED`,
+28 px over 9 px of ink) with a count the page does not hold (c0409's
+three-line title as one entry); `ONE_LINE` 1.6 — of 5,664 placed
+entries, a line's box stands 0.7 to 1.3 of its size, fewest at 1.6, and
+from 1.7 the entries holding two or more printed lines (c0545's
+headline 1.8, c0409's title 2.8). An entry with no box (c0522's
+conditions, a paragraph as one entry) or standing taller holds its
+block to no count.
+
+**Measured: all 231 dev pages drawn before (§10's) and after**, each
+render's height in headless Chrome against its picture's:
+
+| | before | after |
+|---|---|---|
+| a tenth or more taller than the page | 36 | 28 |
+| a tenth or more shorter | 0 | 0 |
+| within 5% of the page | 147 | 157 |
+| median distance from the page's height | 2.8% | 2.2% |
+
+28 pages closer by more than 2%, none further. The type is fitted on 74
+pages, 126 blocks, at 0.92 of its size at the median.
+
+**By eye**, each beside its source and the render before:
+
+| page | before | after | |
+|---|---|---|---|
+| c0574 | `Every Saturday`, `$45 per visit`, `Two gardeners`, `Lawn and watering` each on two lines | one line each, as printed; 1.14 to 1.05 | **better**; `Two gardeners` a size under its peers |
+| c0066 | the page 145 px down under a border round the whole of it | from the top, as printed; 1.19 to 1.05 | **better** |
+| c0409 | the `Édition 2019` chip squeezed to nothing | the chip beside the title | **better** |
+| c0545 | its label a word a line; the chips broken on two lines | the label in its three lines, each chip on one | **better** |
+| c0068 | the college's address and the chapter line broken | as printed; 1.19 to 1.11 | **better** |
+| c0290 | `Any other business` on four lines, the next meeting's date on two | three and one, as printed; 1.14 to 1.06 | **better** |
+| c0366 | paragraphs breaking a short line inside | each in its printed lines; 1.15 to 1.05 | better; one paragraph a size under its neighbours |
+| newsletter_0008 | a paragraph a line longer | as printed | better, small |
+| c0065, c0208, c0407 | — | — | same |
+
+**What is left.** A table's cells are not held — a cell carries no
+count of its printed lines (c0079, c0072, c0075's rows still wrap); an
+entry the parser gives unplaced or as two lines holds its block to
+nothing; a block needing more than `FIT_FLOOR` is left (c0384's headline
+at 0.65, c0072's large blocks, both sized wrong); each block is fitted
+alone, so one may come out a size under its peers (c0574, c0366); and
+ticket_0020's fields drawn as a list, 1.76, is structure, not size.
+
+`tests/test_top_down.py` `TestARightSetPartLeavesTheOthersTheirWidth`,
+`TestEveryLineAsPrinted` (one in headless Chrome: a line printed once,
+drawn on two without the fit and on one with it), and
+`tests/test_furniture.py`'s page frame with a Zone outside, each failing
+without its rule; the render's and D2's tests, 262. Today's pipeline:
+the replay of `s14-result/` 21 of 21 byte for byte.
