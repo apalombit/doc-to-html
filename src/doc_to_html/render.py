@@ -1417,9 +1417,11 @@ def _body(document: Document) -> list[str]:
     """`_drawn`, with the page in hand while it is drawn (`_DRAWING`)."""
     shared = _shared(document)
     token = _DRAWING.set((document, frozenset(shared), frozenset(_plain(document, shared))))
+    insets = _INSETS.set(_insets(document))
     try:
         return _drawn(document)
     finally:
+        _INSETS.reset(insets)
         _DRAWING.reset(token)
 
 
@@ -1454,9 +1456,10 @@ def _drawn(document: Document) -> list[str]:
     heads = {id(unit[0]): unit for unit in _units(document.zones)}
     rows: list[_Row] = []
     drawn: set[int] = set()
+    carried = {id(inset.picture) for held in _INSETS.get().values() for inset in held}
     for band in document.bands():
         outside = [heads[id(zone)] for zone in band
-                   if id(zone) not in home and id(zone) not in later]
+                   if id(zone) not in home and id(zone) not in later and id(zone) not in carried]
         if outside:
             rows += [_band(units, document, page, plain, _span(document.zones))
                      for units in _beside_rows(outside)]
@@ -1465,7 +1468,8 @@ def _drawn(document: Document) -> list[str]:
             if held is None or id(held) in drawn:
                 continue
             drawn.add(id(held))
-            inside = [z for z in document.zones if home.get(id(z)) is held]
+            inside = [z for z in document.zones
+                      if home.get(id(z)) is held and id(z) not in carried]
             if held.flow is Flow.GRID and not _cards(held, inside):
                 rows.append(_grid(held, inside, document, page))
             else:
@@ -1853,6 +1857,8 @@ def _style_css(document: Document) -> str:
     if any(block.lines and block.lines[0].display == "cap"
            for zone in document.zones for block in zone.blocks):
         rules.append(CAP_CSS)
+    if any(inset.cap for held in _insets(document).values() for inset in held):
+        rules.append(INSET_CSS)
 
     style = document.style
     if style is None:
@@ -4550,12 +4556,14 @@ def _prose(zone: Zone, document: Document) -> str:
     # broken where the page breaks them.
     aligns = _block_aligns(zone, document)
     lane = _lane(zone, document)
+    insets = _INSETS.get().get(id(zone), [])
     parts = []
     for is_item, run in groupby(blocks, key=lambda b: b.kind == "item"):
         if is_item:
             listed = list(run)
-            items = "".join(f"<li{_li_style(b, document, _styled(spacing[id(b)][0]))}>"
-                            f"{_lines(b, document, lane)}</li>" for b in listed)
+            items = "".join(_inset_into(
+                f"<li{_li_style(b, document, _styled(spacing[id(b)][0]))}>"
+                f"{_lines(b, document, lane)}</li>", b, insets, document) for b in listed)
             # The list's own margin below gives way, as a paragraph's does.
             closed = spacing[id(listed[-1])][1]
             parts.append(f"<ul{_styled('margin-bottom:0' if closed else '')}>"
@@ -4570,8 +4578,127 @@ def _prose(zone: Zone, document: Document) -> str:
                 if id(b) in onto:
                     cut = drawn.rindex("</")
                     drawn = drawn[:cut] + _chips_on(b, onto[id(b)], document) + drawn[cut:]
-                parts.append(drawn)
+                parts.append(_inset_into(drawn, b, insets, document))
     return "".join(parts)
+
+
+@dataclass(frozen=True)
+class _Inset:
+    """A picture the page sets inside a text Zone, beside its lines
+    (`_insets`): drawn at the start of the Block it is set beside,
+    floated to its side, `down` below the Block's top and `gap` from its
+    lines; `cap` where it is the Block's first letter."""
+
+    picture: Zone
+    block: Block
+    side: str
+    down: float
+    gap: float
+    cap: bool
+
+
+_INSETS: ContextVar[dict[int, list[_Inset]]] = ContextVar("_INSETS", default={})
+"""The pictures drawn inside their text Zone, by the Zone's id, while
+`_body` draws the page (`_insets`)."""
+
+
+def _insets(document: Document) -> dict[int, list[_Inset]]:
+    """The pictures a parsed page (`_SLOTS`) sets inside a prose Zone,
+    beside its lines — spec 0030, 1b: c0509's icon before each venue
+    line, c0399's and c0407's drop caps, c0008's box numbers before their
+    fields. Each lies within the Zone's box, and the Zone's lines set beside
+    it all start past its right edge (or end before its left): the text
+    runs beside it. Drawn on its own row under the Zone, each added its
+    height and stood apart from the line it marks.
+
+    **A picture at a Block's top, beside its first line and `CAP_LINES`
+    of its lines or more, is the Block's first letter** (spec 0019, C4's
+    rule): the parser reads the letter into the line's text — c0399's
+    `Every`, its box starting past the `E` — so the text keeps it, and the
+    picture draws it (`INSET_CSS`). An icon stands beside one line:
+    c0509's pin beside `Accessible entrance`, 17 px against the line's
+    8 px of ink, is no letter. A picture beside no line, or in a Zone
+    of any other Kind, is drawn as before."""
+    if _SLOTS.get() is None:
+        return {}
+    page = _page(document)
+    hosts = [zone for zone in document.zones
+             if zone.kind is Kind.PROSE and zone.bbox is not None and zone.blocks]
+    found: dict[int, list[_Inset]] = {}
+    for picture in document.zones:
+        box = picture.bbox
+        if (picture.kind is not Kind.FIGURE or not picture.pixels or box is None
+                or (picture.graphic_kind or "figure") in MARKS):
+            continue
+        holding = [zone for zone in hosts if zone.bbox is not None
+                   and zone.bbox.left - SLACK <= box.left and box.right <= zone.bbox.right + SLACK
+                   and zone.bbox.top - SLACK <= box.top and box.bottom <= zone.bbox.bottom + SLACK]
+        if not holding:
+            continue
+        host = min(holding, key=lambda z: (z.bbox.right - z.bbox.left) * (z.bbox.bottom - z.bbox.top)
+                   if z.bbox is not None else 0.0)
+        beside = [(block, line) for block in host.blocks for line in block.lines
+                  if line.bbox is not None and _overlaps_down(line.bbox, box)]
+        if not beside:
+            continue
+        lines = [line.bbox for _, line in beside if line.bbox is not None]
+        if all(line.left >= box.right - SLACK / 4 for line in lines):
+            side, gap = "left", (min(line.left for line in lines) - box.right) * page.x
+        elif all(line.right <= box.left + SLACK / 4 for line in lines):
+            side, gap = "right", (box.left - max(line.right for line in lines)) * page.x
+        else:
+            continue
+        block = min(beside, key=lambda pair: pair[1].bbox.top if pair[1].bbox else 0.0)[0]
+        first = block.lines[0].bbox
+        if first is None:
+            continue
+        cap = (side == "left" and box.top <= first.bottom
+               and sum(1 for own, _ in beside if own is block) >= CAP_LINES
+               and block.lines[0].text[:1].isalpha())
+        found.setdefault(id(host), []).append(_Inset(
+            picture, block, side, max(0.0, (box.top - first.top) * page.y), max(0.0, gap), cap))
+    return found
+
+
+def _overlaps_down(line: BBox, box: BBox) -> bool:
+    """Whether a printed line stands beside `box`: a third of its height
+    or more within the box's."""
+    return min(line.bottom, box.bottom) - max(line.top, box.top) >= (line.bottom - line.top) / 3
+
+
+def _inset_into(drawn: str, block: Block, insets: list[_Inset], document: Document) -> str:
+    """`drawn`, the Block's element, with the pictures set beside it
+    (`_insets`) floated at its start, its first letter left to the
+    picture where the picture is that letter."""
+    own = [inset for inset in insets if inset.block is block]
+    if not own:
+        return drawn
+    page = _page(document)
+    pictures = "".join(
+        f'<img class="inset" src="data:image/png;base64,{inset.picture.pixels}"'
+        f' alt="{html.escape(inset.picture.graphic_kind or "figure")}"'
+        f' style="float:{inset.side};clear:{inset.side};height:auto;'
+        f'width:{_px((inset.picture.bbox.right - inset.picture.bbox.left) * page.x)};'
+        + (f'margin:{_px(inset.down)} {_px(inset.gap)} 0 0"' if inset.side == "left"
+           else f'margin:{_px(inset.down)} 0 0 {_px(inset.gap)}"') + ">"
+        for inset in own if inset.picture.bbox is not None)
+    opened = drawn.index(">") + 1
+    head = drawn[:opened]
+    if any(inset.cap for inset in own):
+        head = (head.replace(' class="', ' class="capped ', 1) if ' class="' in head
+                else head[:-1] + ' class="capped">')
+    return head + pictures + drawn[opened:]
+
+
+CAP_LINES = 2
+"""How many of its Block's lines a picture set at the Block's top stands
+beside, at least, to be its first letter (`_insets`): a drop cap is set
+two lines deep or more (spec 0019, C4), c0399's three, c0407's four."""
+
+INSET_CSS = ".capped::first-letter { font-size:0; }"
+"""A Block's first letter where a picture set beside it draws it
+(`_insets`): kept in its word, for `project()` reads the word, and drawn
+by the picture alone."""
 
 
 def _on_its_line(blocks: list[Block]) -> dict[int, list[Block]]:

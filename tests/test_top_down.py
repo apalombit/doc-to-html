@@ -342,3 +342,37 @@ class TestPartsThePageSetsBesideOneAnother:
         zones = [prose("title", BBox(0.05, 0.02, 0.30, 0.08), band=0), *self.zones()]
         html = body_of(render(document(zones)))
         assert html.index(">title<") < html.index('class="columns"') < html.index(">left<")
+
+
+class TestAPictureInsideItsText:
+    """`_insets`, spec 0030, 1b: a picture the page sets inside a prose
+    Zone, beside its lines, is drawn at the start of the line it stands
+    beside; at a paragraph's top and beside two lines or more, it is the
+    paragraph's first letter."""
+
+    def page(self, picture: BBox, *lines: tuple[str, BBox], parsed: bool = True) -> str:
+        zone = prose(lines[0][0], BBox(0.10, 0.10, 0.90, 0.30), band=0, parsed=parsed)
+        zone.blocks[0].lines = [cell(text, ENGINE if parsed else "fixture", box)
+                                for text, box in lines]
+        figure = Zone(kind=Kind.FIGURE, bbox=picture, complete=True, band=1,
+                      pixels="AAAA", graphic_kind="logo")
+        return body_of(render(document([zone, figure])))
+
+    def test_an_icon_is_drawn_beside_its_line(self) -> None:
+        html = self.page(BBox(0.10, 0.10, 0.12, 0.12),
+                         ("Accessible entrance", BBox(0.14, 0.105, 0.60, 0.115)))
+        assert html.index('class="inset"') < html.index("Accessible")
+        assert "<figure" not in html and "capped" not in html
+
+    def test_a_letter_beside_two_lines_is_the_first_letter(self) -> None:
+        """c0399's `E`, the parser reading it into `Every`."""
+        html = self.page(BBox(0.10, 0.10, 0.14, 0.16),
+                         ("Every business", BBox(0.15, 0.10, 0.90, 0.12)),
+                         ("makes something", BBox(0.15, 0.13, 0.90, 0.15)),
+                         ("and sells it", BBox(0.10, 0.17, 0.90, 0.19)))
+        assert 'class="capped"' in html and "Every business" in html
+
+    def test_today_it_is_drawn_as_its_own_row(self) -> None:
+        html = self.page(BBox(0.10, 0.10, 0.12, 0.12),
+                         ("Accessible entrance", BBox(0.14, 0.105, 0.60, 0.115)), parsed=False)
+        assert 'class="inset"' not in html

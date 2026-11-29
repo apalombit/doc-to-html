@@ -190,3 +190,44 @@ same.**
 **Tests**: `TestPartsThePageSetsBesideOneAnother` in
 `tests/test_top_down.py`; `test_drawn.py`, `test_furniture.py`,
 `test_boxes.py`; the replay of `s14-result/` 21 of 21; `mypy src/`.
+
+### Step 1b, inside — built 2026-11-29, run `P30-1b`
+
+**What it does** (`render._insets`, `_inset_into`): a picture the page
+sets inside a prose Zone, whose lines beside it all start past its right
+edge (or end before its left), is drawn at the start of the Block it
+stands beside, floated to its side at the page's distance, and is no
+longer a row of its own under the Zone. A picture at a Block's top,
+beside its first line and two of its lines or more (`CAP_LINES`), is the
+Block's first letter: the parser reads that letter into the line
+(c0399's `Every`), so the text keeps it and the picture draws it
+(`INSET_CSS`).
+
+**Tried and changed**: the cap test first used spec 0019's "twice a
+line's height". Line boxes are the ink, so c0509's 17 px pin beside an
+8 px line passed, and `Accessible` lost its `A`. A drop cap stands
+beside two lines or more; an icon beside one.
+
+**Not reached**: a picture inside a *table* Zone — c0008's box numbers
+9–16, c0079's picture at its table's foot. The numbers are also read
+as cell text, so drawing them again would print them twice; they stay
+as they are.
+
+**Heights**, against `P30-1a`: no count moves, because the budget had
+already absorbed these pages. The type comes back where the row is gone:
+c0399 0.84 → 0.94.
+
+**By eye**, against `P30-1a`, all 8 pages it changed: **6 better, 2 the
+same, none worse.**
+
+| page | | the element |
+|---|---|---|
+| c0399 | better | the drop cap `E` at the paragraph's start, the lines beside it; the stray `E` under the text gone |
+| c0407 | better | the drop cap `A` likewise; the red block above `VOLTARAM A TER FUMO` gone |
+| c0509 | better | each venue line's icon beside it |
+| c0493 | better | the pin, phone and clock beside their lines |
+| c0551 | better | the clock beside `Walking days run four to six hours` |
+| form_0007 | better | the ☒ beside `Locker required`, no longer under the line |
+
+The same: c0008 (one tick box beside its line, the box numbers left),
+c0039.
