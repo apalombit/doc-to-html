@@ -244,6 +244,7 @@ textarea { width: 100%; min-height: 3.2rem; resize: vertical; font: .95rem/1.45 
       $("#cap-source").textContent = issue.source_caption || "The page";
       src.src = issue.source_img; src.alt = issue.source_caption || `The page ${issue.page}, the spot marked in red`;
     }
+    $("#fig-render figcaption").textContent = issue.render_caption || "Our render";
     if (issue.render_img) { ren.src = issue.render_img; ren.alt = `Our render of ${issue.page}, the spot marked in red`; }
     $("#dt-checks").textContent = issue.says?.checks || "The checks say";
     $("#dt-often").textContent = issue.says?.often || "How often";

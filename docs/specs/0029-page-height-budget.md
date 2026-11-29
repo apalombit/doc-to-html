@@ -215,6 +215,101 @@ and recorded here.
 - **Runs**: `debug/runs/H6` and `H10`, both gitignored, so they may be
   gone. Rebuild them with `tools/d2.py` as above.
 
+## 8. Outcome — the evaluation, 2026-11-29
+
+**Alessandro took the four recommendations** (round 15,
+`review-criteria.md`): a part's room is its slot and the free gaps
+below it; both fits, the line fit first; every level, below the part
+only, the page's foot last; floor 0.7, the Zones whose overflow
+reaches the foot together, undone and named where the page still
+does not fit.
+
+**Built as `render.HEIGHT_JS`**, run after `FIT_JS` on a parsed page.
+Each row carries its slot (`data-slot`) and, if it draws a box, the
+box's size (`data-extent`); `<body>` carries the page's height
+(`data-height`, `_height`) and, where the page still runs over, what
+the check names (`data-over`). Tests: `tests/test_top_down.py`,
+`TestThePageHoldsItsHeight`. Run `H29`, drawn from `L5-D2-dev`'s
+regions like `H10`; `tools/heights.py` measures both.
+
+| 231 dev pages | `H10` | gaps only | `H29` |
+|---|---|---|---|
+| at the page's height, within 2% | 104 | 193 | **217** |
+| within 5% | 157 | | 221 |
+| a tenth or more taller | 28 | 12 | 6 |
+| a tenth or more shorter | 0 | | 0 |
+| median distance | 2.2% | | 0.0% |
+| pages whose type the height fit changed | – | 0 | 30: 242 Zones, median 0.90, least 0.76 |
+| pages the check names | – | | 20 |
+
+"Gaps only" is the evaluation's first probe, the type fit off.
+
+**Tried and dropped: fitting only the Zones that run past their row's
+slot**, nested rows included. 24 pages fitted, but harder (c0419 and
+c0493 at 0.72), and 211 at the page's height: c0522 back to 1.15,
+where the decided rule draws it right, and c0493's two short bullets
+smaller still.
+
+**Kept: a box keeps its own size**, only gaps give way. It moves two
+pages: c0551 1.02 to 1.06, blank space under an empty picture box,
+and c0489, nothing visible.
+
+**By eye, 40 pages against `H10`**: the pages that moved most, every
+page the check names, the type-fit pages, and a random ten (seed
+2029: probe_contract, c0426, c0423, c0175, probe_nutrition, c0172,
+letter_0016, c0349, c0443, receipt_0010). **18 better, 2 mixed, 2
+worse, 18 the same.**
+
+| page | `H10` → `H29` | | the element |
+|---|---|---|---|
+| c0522 | 1.21 → 1.00 | better | the ticket's three boxes and the small print where the page prints them |
+| c0419 | 1.16 → 1.00 | better | the agenda, the three steps and the foot strip in place |
+| c0511 | 1.17 → 1.00 | better | the title on two lines as printed; the programme and both columns in place |
+| c0409 | 1.16 → 1.00 | better | the contents list at about the page's size; `H10` drew it a size larger, past the page |
+| c0553 | 1.11 → 1.00 | better | the button and the small print at the page's foot |
+| c0529 | 1.31 → 1.02 | better | RSVP and the reply line in place; the rule under the banner now touches it |
+| c0384 | 1.20 → 1.00 | better | the second row of questions and the footer in place |
+| c0509 | 1.19 → 1.00 | better | the signature block and the terms at the foot |
+| c0536 | 1.17 → 1.00 | better | the frame's foot where the page draws it |
+| c0075 | 1.15 → 1.00 | better | the whole form at the page's proportions |
+| c0378 | 1.21 → 1.15 | better | the four cards higher |
+| c0587 | 1.18 → 1.11 | better | the second row of cards higher; the two rows now touch |
+| c0492 | 1.13 → 1.03 | better | the frame nearer its height |
+| c0574 | 1.05 → 1.00 | better | the cards and the button in place; the first two cards touch |
+| c0585 | 1.05 → 1.00 | better | the second row of plans and the add-ons table in place |
+| c0263 | 1.08 → 1.04 | better | the third row of cards higher |
+| c0600 | 1.22 → 1.07 | better | the booking slip higher; `Pay on the day` touches the table |
+| c0172 | 1.08 → 1.00 | better | the receipt's paper ends at its height, the barcode on it |
+| c0493 | 1.21 → 1.00 | mixed | in place, but the first two bullets at 0.82, a size under the three after them (another Zone) |
+| c0167 | 1.14 → 1.00 | mixed | the total and the footer in place; the items a size under printed |
+| c0024 | 1.09 → 1.00 | worse | Part B's code and the marking scheme at 0.76; the excess was code lines spaced as paragraphs |
+| c0399 | 1.12 → 1.00 | worse | the paragraphs and the table at 0.84, room made for the drop cap drawn as its own row |
+
+The same: ticket_0020, c0079, c0072, c0112, c0516, c0008, cv_0013,
+c0364, c0551 and nine of the random ten.
+
+**What the evidence says.**
+- **Closing the gaps carries the gain, and no page in the sample is
+  worse for it.** Its one fault: two drawn boxes can come to touch
+  where the page leaves a few pixels between them (c0574, c0587,
+  c0600, c0529).
+- **Both worse pages are the type fit making up for a fault of
+  structure**: a drop cap drawn as a row, code lines spaced as
+  paragraphs. So are both mixed pages. By round 14, prose drawn
+  smaller than printed is minor.
+- **Of the 20 pages the check names**, 15 hold a Zone that still runs
+  long at 0.7. The largest are faults of structure: a table's columns
+  drawn as rows (c0079, c0072), a ticket drawn as a column
+  (ticket_0020), a statement's header as a tall column (c0112); three
+  are under 8 px (c0166, c0275, c0369). On 5 no Zone runs past its
+  room, and the excess is in what the render draws round the rows:
+  c0492's rule above the first row inside the page frame, c0516,
+  c0187, c0364, c0529.
+
+**Shipped — Alessandro, 2026-11-29: "Ship it".** The worse pages go
+next in line: c0399's drop cap and c0024's code lines, and the boxes
+brought to touch.
+
 ## The prompt for the next session
 
 > Evaluate spec 0029, the page's height as a budget, on arm D2 and the

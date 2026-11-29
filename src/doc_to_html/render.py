@@ -168,9 +168,9 @@ def render(document: Document, *, title: str | None = None) -> str:
             f"<title>{html.escape(heading)}</title>\n"
             f"<style>{STYLESHEET}</style>\n"
             f"{_style_css(document)}"
-            "</head>\n<body>\n"
+            f"</head>\n<body{_height(document)}>\n"
             f'<div class="doc"{framed}>\n{"".join(filter(None, body))}\n</div>\n'
-            f"{FIT_JS if parsed else ''}"
+            f"{FIT_JS + HEIGHT_JS if parsed else ''}"
             f"{_embedded_ir(document)}\n</body>\n</html>\n"
         )
     finally:
@@ -301,7 +301,12 @@ def _bottom(zone: Zone, page: _Page, *, plain: bool = False) -> float | None:
 
 
 def _px(value: float) -> str:
-    return f"{max(0.0, value):.0f}px"
+    return f"{_whole(value)}px"
+
+
+def _whole(value: float) -> str:
+    """A length in whole CSS pixels, never below none."""
+    return f"{max(0.0, value):.0f}"
 
 
 def _index(document: Document, zone: Zone) -> int:
@@ -425,6 +430,19 @@ def _held(document: Document) -> BBox | None:
         if boxes else None
 
 
+def _height(document: Document) -> str:
+    """The page's height in the render's pixels, on `<body>`, for
+    `HEIGHT_JS`: on a page drawn top-down (`_SLOTS`) whose margins are the
+    page's (`_measure`). A photographed page's is its picture's, the paper
+    drawn at its place in it."""
+    if (_SLOTS.get() is None or document.page_px is None or document.style is None
+            or not any(zone.bbox is not None for zone in document.zones)):
+        return ""
+    tall = (document.source.height if document.source.paper is not None
+            else _page(document).y)
+    return f' data-height="{_whole(tall)}"'
+
+
 def _page_frame(document: Document) -> str:
     """The frame the page draws round everything, as `.doc`'s border, with
     the space the page leaves inside it — `certificate_0021` — to what it
@@ -473,21 +491,29 @@ class _Row:
         slot a margin** (`_draws`): a frame, a fill, a row of cards or a
         lane its rule runs down would otherwise draw its border or ground
         across the page's gap below it — c0071's first box, its border
-        stretched down to the second's."""
+        stretched down to the second's.
+
+        **The slot is written beside it** (`data-slot`), and a box's own
+        size (`data-extent`), for `HEIGHT_JS`: where a row above runs past
+        its slot, the rows under it give up their room before anything is
+        pushed down — their gap, never a box's own size."""
         style = list(self.style)
+        data = ""
         if slot is not None and self._draws() and self.top is not None \
                 and self.bottom is not None:
             extent = self.bottom - self.top
             style.append(f"min-height:{_px(extent)};box-sizing:border-box;"
                          f"margin-bottom:{_px(slot - extent)}")
+            data = f' data-slot="{_whole(slot)}" data-extent="{_whole(extent)}"'
         elif slot is not None:
             style.append(f"min-height:{_px(slot)};box-sizing:border-box;margin-bottom:0")
+            data = f' data-slot="{_whole(slot)}"'
         elif margin is not None:
             style.append(f"margin-bottom:{_px(margin)}")
         elif _SLOTS.get() is not None:
             style.append("margin-bottom:0")
         attribute = f' style="{";".join(style)}"' if style else ""
-        return f'<div class="{self.cls}"{attribute}>{self.inner}</div>'
+        return f'<div class="{self.cls}"{attribute}{data}>{self.inner}</div>'
 
     def _draws(self) -> bool:
         """Whether the row draws something a taller box would stretch: a
@@ -3198,6 +3224,131 @@ browser sets it in more, its type comes down `FIT_STEP` at a time until it
 takes no more, or is left as it was at `FIT_FLOOR`. Measured in the page,
 so it holds for whatever face, weight, size and room the block is drawn
 in; on `load`, once every picture beside it has its size."""
+
+HEIGHT_JS = f"""<script>
+window.addEventListener('load', function () {{
+  var body = document.body, doc = document.querySelector('.doc');
+  if (!doc) return;
+  function px(v) {{ return parseFloat(v) || 0; }}
+  var stacks = [], placed = doc.querySelectorAll('[data-slot]');
+  for (var i = 0; i < placed.length; i++)
+    if (stacks.indexOf(placed[i].parentElement) < 0) stacks.push(placed[i].parentElement);
+  stacks.forEach(function (stack) {{
+    for (var c = stack.firstElementChild; c; c = c.nextElementSibling) {{
+      c.__slot = c.hasAttribute('data-slot') ? +c.getAttribute('data-slot')
+               : c.offsetHeight + px(getComputedStyle(c).marginBottom);
+      c.__gives = c.hasAttribute('data-slot') && !c.hasAttribute('data-extent');
+    }}
+  }});
+  var H = +body.getAttribute('data-height') || 0,
+      foot = [doc, body].map(function (e) {{ return px(getComputedStyle(e).paddingBottom); }});
+  function bottom() {{
+    return body.getBoundingClientRect().bottom + window.scrollY + px(getComputedStyle(body).marginBottom);
+  }}
+  function settle() {{
+    for (var i = stacks.length - 1; i >= 0; i--) {{
+      var debt = 0, chain = [];
+      for (var c = stacks[i].firstElementChild; c; c = c.nextElementSibling) {{
+        if (c.__slot === undefined) continue;
+        var room = c.__slot - debt;
+        c.style.marginBottom = '0px';
+        if (c.__gives) c.style.minHeight = Math.max(0, room) + 'px';
+        var tall = c.offsetHeight;
+        c.style.marginBottom = Math.max(0, room - tall) + 'px';
+        debt = Math.max(0, tall - room);
+        if (debt <= 1) chain = [];
+        else if (tall > c.__slot + 1) chain.push(c);
+      }}
+      stacks[i].__chain = chain;
+    }}
+    if (!H) return 0;
+    doc.style.paddingBottom = foot[0] + 'px'; body.style.paddingBottom = foot[1] + 'px';
+    var over = bottom() - H, inside = Math.min(over, foot[0]);
+    doc.style.paddingBottom = foot[0] - inside + 'px';
+    if (over > inside) body.style.paddingBottom = Math.max(0, foot[1] - (over - inside)) + 'px';
+    return bottom() - H;
+  }}
+  function reaching(stack) {{
+    var out = [];
+    (stack.__chain || []).forEach(function (row) {{
+      var inner = [];
+      stacks.forEach(function (s) {{
+        if (s !== stack && row.contains(s) && s.__chain.length && !stacks.some(function (q) {{
+              return q !== s && q !== stack && row.contains(q) && q.contains(s); }}))
+          inner = inner.concat(reaching(s));
+      }});
+      out = out.concat(inner.length ? inner : [row]);
+    }});
+    return out;
+  }}
+  function zones(row) {{
+    var all = Array.prototype.filter.call(row.querySelectorAll('section'), function (s) {{
+      var held = s.parentElement.closest('section');
+      return !held || !row.contains(held); }});
+    if (row.classList.contains('nest')) return all;
+    var end = row.getBoundingClientRect().top + row.__slot,
+        past = all.filter(function (s) {{ return s.getBoundingClientRect().bottom > end + 1; }});
+    return past.length ? past : all;
+  }}
+  var over = settle(), parts = [];
+  if (over > 1) {{
+    reaching(doc).forEach(function (row) {{
+      zones(row).forEach(function (s) {{ if (parts.indexOf(s) < 0) parts.push(s); }}); }});
+    var was = parts.map(function (s) {{
+      var look = getComputedStyle(s);
+      return [s.style.fontSize, s.style.getPropertyValue('--body'),
+              px(look.fontSize), px(look.getPropertyValue('--body'))]; }});
+    function sized(scale) {{
+      parts.forEach(function (s, k) {{
+        s.style.fontSize = scale < 1 ? was[k][2] * scale + 'px' : was[k][0];
+        if (scale < 1 && was[k][3]) s.style.setProperty('--body', was[k][3] * scale + 'px');
+        else if (was[k][1]) s.style.setProperty('--body', was[k][1]);
+        else s.style.removeProperty('--body');
+      }});
+    }}
+    var scale = 1;
+    while (parts.length && over > 1 && scale - {FIT_STEP} >= {FIT_FLOOR} - 1e-9) {{
+      scale -= {FIT_STEP}; sized(scale); over = settle();
+    }}
+    if (over > 1) {{ sized(1); over = settle(); }}
+    else parts.forEach(function (s) {{ s.setAttribute('data-fit', scale.toFixed(2)); }});
+  }}
+  if (over > 1) {{
+    var named = parts.map(function (s) {{ return (s.textContent || '').trim().slice(0, 24); }})
+                     .filter(Boolean);
+    body.setAttribute('data-over', Math.round(over) + ' px: ' + (parts.length
+        ? parts.length + ' Zones at {FIT_FLOOR} still run long: ' + named.slice(0, 3).join(' | ')
+        : 'no Zone runs past its room'));
+  }}
+}});
+</script>
+"""
+"""Spec 0029: the page's height as a budget. Run after `FIT_JS`, on a page
+drawn top-down (`_SLOTS`), in three steps.
+
+1. **The gaps first.** In every stack, deepest first, a row that runs past
+   its slot (`_Row.markup`) takes its overflow out of the rows under it,
+   their room and their gap, before it pushes anything down; a rule
+   between two rows gives up its gap too, and a box keeps its own size
+   (`data-extent`). The rows above keep their place.
+   Then the page's foot is what is left of the page's height
+   (`data-height`, `_height`): inside its frame first, then below it.
+2. **Then the type, only where the page would grow.** Where the page is
+   still taller than its height, the Zones whose overflow reaches the
+   foot — in a row that runs past its slot, nothing under it with the room
+   to take it — come down together `FIT_STEP` at a time, each part
+   re-settled, to `FIT_FLOOR`; where the page still does not hold, they are
+   left as they were.
+3. **What is left is named** (`data-over` on `<body>`): by how much, and
+   the Zones the type could not bring back, or that no part runs long, the
+   excess being in what the render draws round the rows.
+
+Measured over the 231 dev pages drawn as `H10`, 104 at the page's height
+within 2%: closing the gaps alone brings 193 there; with the type after
+them, 217, the type changed on 29 pages, 0.76 the least. The type first
+instead changes it on 166 pages, for overflows the gap below takes anyway;
+every stack against `.doc`'s alone moves 3 pages. By eye, on 40 pages
+(spec 0029, §8): 18 better, 2 mixed, 2 worse, 18 the same."""
 
 
 def _own_face(face: str) -> str:

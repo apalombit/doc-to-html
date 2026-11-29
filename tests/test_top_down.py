@@ -17,8 +17,8 @@ from doc_to_html.adapter import ENGINE
 from doc_to_html.ir import (BBox, Block, Document, Flow, Kind, Region, Row, Source, Style,
                             Zone, cell)
 from doc_to_html.projection import project
-from doc_to_html.render import (_SLOTS, FIT_JS, _column_shares, _own_frame, _Page,
-                                _row_pitches, render)
+from doc_to_html.render import (_SLOTS, FIT_JS, HEIGHT_JS, _column_shares, _own_frame,
+                                _Page, _row_pitches, render)
 
 
 T = TypeVar("T")
@@ -263,3 +263,57 @@ class TestEveryLineAsPrinted:
                                page_px=1000))
         assert drawn_lines(html.replace(FIT_JS, ""), "A line") == 2
         assert drawn_lines(html, "A line") == 1
+
+
+def words(count: int) -> str:
+    return " ".join(["words"] * count)
+
+
+class TestThePageHoldsItsHeight:
+    """`HEIGHT_JS`, spec 0029: a row run past its slot takes its overflow
+    out of the room under it before it pushes anything down, the page's
+    foot is what is left of its height, and the type comes down only where
+    the page would still grow."""
+
+    def page(self, *zones: tuple[str, BBox]) -> str:
+        return render(document([prose(text, box, band=at)
+                                for at, (text, box) in enumerate(zones)], page_px=1000))
+
+    @staticmethod
+    def seen(html: str) -> dict[str, tuple[float, float]]:
+        """Each block's ink top and size, by its first word."""
+        return {block.text.split()[0]: (block.ink[1], block.font_px)
+                for block in project(html, width=1000, label="budget").blocks}
+
+    def test_the_room_below_takes_the_overflow(self) -> None:
+        """`one` runs some 80 px past the 100 to `two`; `two`'s 400 take it,
+        and `three` is drawn where the page prints it."""
+        boxes = (BBox(0.1, 0.10, 0.9, 0.12), BBox(0.1, 0.20, 0.9, 0.22),
+                 BBox(0.1, 0.60, 0.9, 0.62))
+        held = self.page(("one " + words(300), boxes[0]), ("two", boxes[1]),
+                         ("three", boxes[2]))
+        printed = self.seen(self.page(("one", boxes[0]), ("two", boxes[1]),
+                                      ("three", boxes[2])))
+        assert self.seen(held)["three"][0] == pytest.approx(printed["three"][0], abs=1)
+        assert self.seen(held.replace(HEIGHT_JS, ""))["three"][0] > printed["three"][0] + 40
+        assert project(held, width=1000, label="budget").height == 1000
+
+    def test_the_type_comes_down_where_nothing_under_it_can(self) -> None:
+        """`one`, last on the page, runs past what is left of the page below it."""
+        html = self.page(("one " + words(250), BBox(0.1, 0.90, 0.9, 0.92)))
+        assert self.seen(html)["one"][1] < 10
+        assert project(html, width=1000, label="budget").height == 1000
+
+    def test_type_that_cannot_fit_at_the_floor_is_left_as_it_was(self) -> None:
+        html = self.page(("one " + words(600), BBox(0.1, 0.90, 0.9, 0.92)))
+        assert self.seen(html)["one"][1] == 10
+        assert project(html, width=1000, label="budget").height > 1000
+
+    def test_a_short_page_takes_the_rest_as_its_foot(self) -> None:
+        html = self.page(("one", BBox(0.1, 0.10, 0.9, 0.12)))
+        assert project(html, width=1000, label="budget").height == 1000
+
+    def test_today_no_page_is_budgeted(self) -> None:
+        html = render(document([prose("one", BBox(0.1, 0.10, 0.9, 0.20), parsed=False)],
+                               page_px=1000))
+        assert HEIGHT_JS not in html and "data-height" not in html and "data-slot" not in html

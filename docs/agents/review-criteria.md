@@ -112,6 +112,22 @@ issues, 3 agreed):
   against Claude's "mixed"): "minor - if text is in this is just font
   size matter". Sizes in prose rank after structure and words.
 
+**Round 15 — Alessandro, 2026-11-29** (spec 0029, the page's height as
+a budget; 4 issues, all agreed: "Go with recommendations"):
+
+- *A part's room is its slot and the free gaps below it*: where it runs
+  long the gaps under it close first, and its type comes down only where
+  the page would grow (c0585: type first drew the £12, £29 and £75
+  cards a size under £0).
+- *Both fits*: the line fit first where the page's line count is known,
+  then the height fit, only where the page would still grow (c0574:
+  the height alone leaves `Every Saturday` on two lines).
+- *Every level, below the part only, the page's foot last*: the rows
+  above a part that runs long keep their place.
+- *Floor 0.7*: the Zones whose overflow reaches the foot come down
+  together; where the page still does not fit at 0.7 they are left as
+  they were and the page is named (c0079).
+
 ## Deciding
 
 - **Net gain ships.** A change that makes more pages better than worse
