@@ -317,6 +317,7 @@ def measure(document: Document, rectified: Rectified,
     rhythm.read(type_, document)
     looks.read(type_, document, photographed=False, inverted=rectified.inverted)
     title_roles(document)
+    title_lines(type_, document)
     table_sizes(document)
     checkboxes.restore(type_, document)
     linebreaks.apart(document, cuts)
@@ -427,6 +428,43 @@ def own_lines(image: Any, document: Document) -> int:
                              (y0 + top + last + 1) / height)
             cut += 1
     return cut
+
+
+ONE_LINE = 1.9
+"""How tall a Title's band of ink may stand, in its glyphs' heights, and
+still be one line (`title_lines`). Over the dev pages' 580 Title bands,
+the one-line bands measure 1.0 to 1.75, and nothing measures 1.8 to 2.1;
+above that are two lines set touching (c0511's `An Evening of Sibelius &`
+over `Elgar`) and a Title in a drawn bar, which reads its bar."""
+
+
+def title_lines(image: Any, document: Document) -> None:
+    """Each Title's printed lines, counted from its ink — spec 0030,
+    step 3: the type lines of the Zone's crop (`style.type_lines`) that end
+    above its first placed line (`furnish._entries`). Left `None` where the
+    Zone has no placed line, none of its ink stands above it, or a band is
+    not surely one line of the Title: taller than `ONE_LINE` (c0511's two
+    lines set touching), or running on past the first placed line (c0427's
+    `spade` touching the line under it). A count read short would hold the
+    Title to too few lines."""
+    from .furnish import _entries
+    from .preprocess import crop_origin
+    tall = image.shape[0]
+    for zone in document.zones:
+        if not zone.title or zone.bbox is None:
+            continue
+        placed = _entries(zone)
+        if not placed:
+            continue
+        first = min(box.top for box in placed) * tall - crop_origin(image, zone.bbox)[1]
+        top = zone.bbox.top * tall - crop_origin(image, zone.bbox)[1]
+        mask = style_module.type_mask(image, zone)
+        lines = [line for line in style_module.type_lines(mask)
+                 if line[0] < first and line[1] >= top]
+        glyphs = [style_module.glyph_height(mask, *line) for line in lines]
+        if lines and all(glyph and lower <= first and lower - upper + 1 <= ONE_LINE * glyph
+                         for (upper, lower), glyph in zip(lines, glyphs)):
+            zone.title_lines = len(lines)
 
 
 def title_roles(document: Document) -> None:

@@ -589,6 +589,14 @@ class Zone:
     it. Written only where set, so a page with no box inside a box is
     written as it was before the field existed."""
 
+    title_lines: int | None = None
+    """How many lines the page prints the Title in, counted from its ink
+    above the Zone's first placed line — spec 0030, step 3. The parser
+    gives a heading's text with no line breaks (c0511's two-line `An
+    Evening of Sibelius & Elgar`), so the render could not hold a Title to
+    its lines. `None` where nobody counted it, or the count was unsure
+    (`parser_first.title_lines`). Written only where set."""
+
     outlined: bool | None = None
     """False where the page paints this Zone's own box (`boxed`) and draws
     no line round it — spec 0028: c0093's black LR-24 box, c0148's beige
@@ -950,6 +958,8 @@ class Document:
                 zone.pop("within", None)
             if zone.get("outlined") is None:
                 zone.pop("outlined", None)
+            if zone.get("title_lines") is None:
+                zone.pop("title_lines", None)
             for block in zone["blocks"] + zone["extra"]:
                 if block.get("read_from") is None:
                     block.pop("read_from", None)
@@ -1127,6 +1137,7 @@ def _zone(data: dict[str, Any]) -> Zone:
         frame=_bbox(data.get("frame")),
         within=[BBox(**b) for b in data.get("within", [])],
         outlined=data.get("outlined"),
+        title_lines=data.get("title_lines"),
         group=data.get("group"),
         align=data.get("align"),
         title_align=data.get("title_align"),

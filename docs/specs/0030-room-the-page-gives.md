@@ -286,3 +286,65 @@ menu_0012, newsletter_0008). **5 better, none worse, 23 the same.**
 
 c0475 the same: a blank band moves from under `Prices effective` to
 above it, the Title `HAND TOOLS` drawn far smaller than printed.
+
+### Step 3, width — built 2026-11-29, run `P30-3`
+
+**The trace.** Of the parts drawn in more lines than printed, most are
+Titles: a paragraph carries its printed line count (`data-lines`, held
+by `FIT_JS`) and a Title carried none, so a Title the house face sets
+wider than the page's wrapped and pushed its part down.
+
+**What it does:**
+- **A Title's printed lines are counted** (`parser_first.title_lines`,
+  `Zone.title_lines`): the type lines of its crop that stand above its
+  first placed line.
+- **The count is left unread where a band is not surely one line**, so
+  no Title is held to fewer lines than it prints:
+  - a band taller than `ONE_LINE` 1.9 glyphs. Over the dev pages' 580
+    Title bands, one line measures 1.0 to 1.75 glyphs and nothing
+    measures 1.8 to 2.1. c0511's `An Evening of Sibelius &` and `Elgar`,
+    set touching, are one band of 2.76;
+  - a band running on past the first placed line: c0427's `spade`
+    touching `Tempered blade with a`.
+- **The Title is held to it** (`render._section`): a `data-lines` span in
+  its `h2`, which `FIT_JS` brings down until it holds, or reverts.
+
+484 Titles counted, 446 at one line. A count read long holds nothing.
+
+**Heights**, against `P30-2`: 224 at the page's height, the same; the 14
+pages the check names, the same. Six pages draw a Title smaller to
+hold its lines: c0384 at 0.70, c0285 at 0.80, c0378 at 0.90, c0404 at
+0.86, c0529 at 0.90, c0530 at 0.92.
+
+**By eye**, against `P30-2`, the eight pages that moved: **5 better, 1
+mixed, 2 the same, none worse.**
+
+| page | | the element |
+|---|---|---|
+| c0384 | better | `Domande frequenti sull'abbonamento` on one line, as printed |
+| c0529 | better | `SISKIN TURNS FIVE` on one line, its card no longer half empty |
+| c0530 | better | the induction's title in two lines, as printed, not three |
+| c0285 | better | `THE NUTHATCH RETROFIT PROGRAMME` on one line, no longer justified across two |
+| c0378 | better | `Camp cooking beyond the noodle` on one line, as printed |
+| c0404 | mixed | `Como medimos o índice de refracção` on one line, as printed, but smaller than the two column titles beside it |
+| c0317 | same | `3.1` in two lines as printed, the letter's close a few pixels lower |
+| c0427 | same | unchanged: the count is left unread |
+
+**Not reached:** table cells drawn in more lines than printed (c0028,
+c0066, c0253, c0328) and boxes drawn narrower than printed (c0522,
+c0227).
+
+### Step 4, markup — built 2026-11-29, run `P30-3`
+
+**What it does** (`adapter.FENCED`, in `regions_of`): a region of text
+between a code block's fences keeps its lines, and the fences go.
+Only c0024 among the dev pages has one: three snippets, each drawn
+with ```` ```python ```` or ```` ```c ```` above its code and ```` ``` ````
+below.
+
+**By eye**: c0024 better: the six lines the page does not print are
+gone. One thing left, which this step uncovered: the code, its lines
+now all placed, is drawn at its measured size (0.75 for `def f(n):`)
+in the page's proportional face, where the page sets it in a mono face.
+The reader's fence says it is code, and `looks` measures a face per
+page, not per Zone.

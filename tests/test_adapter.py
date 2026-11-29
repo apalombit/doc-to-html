@@ -234,6 +234,14 @@ class TestDocument:
         assert document_of([region(1, "paragraph_title", (100, 200, 300, 260),
                                    "```markdown\n\n```")], SOURCE).zones[0].kind is Kind.FIGURE
 
+    def test_a_code_blocks_fences_are_not_printed_lines(self) -> None:
+        # Spec 0030, step 4: c0024's snippets drew ```c above their code.
+        found = regions(region(0, "algorithm", (100, 300, 900, 400),
+                               "```c\ni = 1\nwhile i < 10:\n    i += 3\n```"),
+                        region(1, "text", (100, 500, 900, 600), "Use ``` to fence code."))
+        assert found[0].lines == ["i = 1", "while i < 10:", "i += 3"]
+        assert found[1].lines == ["Use ``` to fence code."]
+
 
 def texts_of(zone: object) -> list[str]:
     return [line.text for block in zone.blocks for line in block.lines]  # type: ignore[attr-defined]

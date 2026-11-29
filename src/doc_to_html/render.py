@@ -2423,8 +2423,12 @@ def _section(zone: Zone, body: str, document: Document, *, plain: bool,
     # the Zone's grid, not a heading over it.
     labelled = (_title_as_label(zone) and zone.align not in TEXT_ALIGN
                 and _printed_lines(zone, document) is not None)
+    text = html.escape(zone.title or "")
+    if _SLOTS.get() is not None and zone.title_lines:
+        # Spec 0030, step 3: held to the lines the page prints it in.
+        text = f'<span data-lines="{zone.title_lines}">{text}</span>'
     title = (
-        f"<h2{bar}{_inline_title_style(zone, titled)}>{html.escape(zone.title)}</h2>"
+        f"<h2{bar}{_inline_title_style(zone, titled)}>{text}</h2>"
         if zone.title and not labelled else ""
     )
     if title:

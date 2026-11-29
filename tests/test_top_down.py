@@ -404,3 +404,11 @@ class TestSpacingAsPrinted:
         zone.blocks[0].lines = [cell("one", ENGINE, BBox(0.1, 0.100, 0.9, 0.110)),
                                 cell("two", ENGINE, BBox(0.1, 0.118, 0.9, 0.128))]
         assert "line-height:18.0px" in body_of(render(document([zone])))
+
+    def test_a_title_is_held_to_the_lines_the_page_prints_it_in(self) -> None:
+        # Spec 0030, step 3: c0529's `SISKIN TURNS FIVE`, one line.
+        zone = prose("Body", BBox(0.1, 0.10, 0.9, 0.20), title="Heading")
+        zone.title_lines = 1
+        assert '<span data-lines="1">Heading</span></h2>' in body_of(render(document([zone])))
+        zone.title_lines = None
+        assert ">Heading</h2>" in body_of(render(document([zone])))

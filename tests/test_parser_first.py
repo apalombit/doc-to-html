@@ -9,7 +9,8 @@ import numpy as np
 from doc_to_html.adapter import ENGINE
 from doc_to_html.ir import (BBox, Block, Cell, Document, Flow, Kind, Reading, Region,
                             Source, Zone)
-from doc_to_html.parser_first import outlined, own_lines, parted, title_roles, without_pictures
+from doc_to_html.parser_first import (outlined, own_lines, parted, title_lines, title_roles,
+                                      without_pictures)
 
 PAGE = Region(top=0.0, bottom=1.0)
 
@@ -103,6 +104,39 @@ class TestOwnLines:
         document, cell = one_line_zone(245, 272, 249, 269)
         assert own_lines(page_with([(230, 240), (250, 268)]), document) == 0
         assert cell.bbox == BBox(0.1, 0.249, 0.4, 0.269)
+
+
+def counted(lines: list[tuple[int, int, int]]) -> int | None:
+    """`title_lines` on a Zone 100-300 down whose first placed line is
+    200-218, its Title printed above as marks 6 px wide from x `left`,
+    each line `(top, bottom, left)`; a mark is hollow, as a glyph is."""
+    image = page_with([])
+    for top, bottom, left in lines:
+        for x in range(left, 390, 14):
+            image[top:bottom, x:x + 6] = 20
+            image[top + 3:bottom - 3, x + 2:x + 4] = 255
+    image[200:218, 100:300] = 20
+    document, _ = one_line_zone(100, 300, 200, 218)
+    document.zones[0].title = "A Title"
+    title_lines(image, document)
+    return document.zones[0].title_lines
+
+
+class TestTitleLines:
+    """Spec 0030, step 3: a Title held to the lines the page prints it in."""
+
+    def test_the_lines_above_the_first_placed_line_are_counted(self) -> None:
+        assert counted([(120, 138, 110)]) == 1
+        assert counted([(120, 138, 110), (150, 168, 110)]) == 2
+
+    def test_two_lines_set_touching_are_not_read_as_one(self) -> None:
+        # c0511: `An Evening of Sibelius &` over `Elgar`, no blank row
+        # between them, read as one band twice a glyph's height.
+        assert counted([(120, 138, 110), (138, 156, 117)]) is None
+
+    def test_a_line_touching_the_first_placed_line_is_not_read_as_the_titles(self) -> None:
+        # c0427: `spade` set touching `Tempered blade with a` under it.
+        assert counted([(150, 168, 110), (170, 200, 117)]) is None
 
 
 class TestOutlined:

@@ -363,6 +363,11 @@ EMPTY_FENCE = re.compile(r"\s*```[\w-]*\s*```\s*")
 """The reader's answer for a crop it saw no text in: an empty code block,
 ```` ```markdown ```` and nothing inside."""
 
+FENCED = re.compile(r"\s*```[^\s`]*[ \t]*\n(.*?)\n[ \t]*```\s*", re.S)
+"""The reader's answer for a crop of code: its lines between a code
+block's fences, ```` ```python ```` above and ```` ``` ```` below. The
+fences are its markup, not lines the page prints (spec 0030, step 4)."""
+
 PICTURED = {"header": "header_image", "footer": "footer_image"}
 """The picture label of a page-edge label (`regions_of`)."""
 
@@ -374,13 +379,18 @@ def regions_of(raw: Sequence[Mapping[str, Any]]) -> list[Region]:
     is an empty code block is a picture** — spec 0027, cause 3: the layout
     model labelled a logo `header` (c0191) or `paragraph_title` (c0366),
     the reader saw no text in it, and the fence was drawn as the heading
-    ```` ```markdown ````. It is drawn from its pixels, its page edge kept."""
+    ```` ```markdown ````. It is drawn from its pixels, its page edge kept.
+    A region of text inside a code block's fences keeps its lines, and
+    the fences go (`FENCED`): c0024's three snippets each drew ```` ```c ````
+    above their code and ```` ``` ```` below it."""
     out = []
     for item in sorted(raw, key=lambda r: int(r.get("index", 0))):
         left, top, right, bottom = (float(v) / 1000 for v in item["bbox_2d"])
         label, content = str(item.get("label", "text")), str(item.get("content") or "")
         if label not in FIGURES and EMPTY_FENCE.fullmatch(content):
             label = PICTURED.get(label, "image")
+        elif label not in FIGURES and (fenced := FENCED.fullmatch(content)):
+            content = fenced.group(1)
         region = Region(int(item.get("index", 0)), label, BBox(left, top, right, bottom),
                         content)
         if region.label in FIGURES or region.content.strip():
