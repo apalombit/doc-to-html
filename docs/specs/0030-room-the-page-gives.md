@@ -348,3 +348,27 @@ now all placed, is drawn at its measured size (0.75 for `def f(n):`)
 in the page's proportional face, where the page sets it in a mono face.
 The reader's fence says it is code, and `looks` measures a face per
 page, not per Zone.
+
+## 8. Outcome — 2026-11-29, `H29` to `P30-3`
+
+| run | at the page's height | named | pages type-fitted for height | Zones |
+|---|---|---|---|---|
+| `H29` (spec 0029) | 217 | 20 | 30 | 242 |
+| `P30-1a` beside | 220 | 17 | 36 | 233 |
+| `P30-1b` inside | 220 | 17 | 35 | 230 |
+| `P30-2` spacing | 224 | 14 | 25 | 139 |
+| `P30-3` width, markup | **224** | **14** | 25 | 139, and 5 Titles held to their lines |
+
+By eye, step by step: **24 pages better, 3 mixed, none worse.** 1a 8
+better, 2 mixed (c0153's boxes, c0571's chip); 1b 6 better; 2 5
+better; 3 5 better, 1 mixed (c0404); 4 1 better (c0024). 1c was tried
+and dropped (§7).
+
+**Left**, by what the step-0 measure named:
+- **pictures and lines placed nowhere**: c0079, c0075, c0439; c0008's
+  box numbers, also read as cell text;
+- **table cells and boxes narrower than printed**: c0028, c0066, c0253,
+  c0328; c0522, c0227;
+- **code in the page's face**: c0024, a face measured per page;
+- **the parts set over a frame** kept apart from this spec (step 0's
+  item 4): c0492, c0516, c0187, c0364, c0529.
