@@ -1098,6 +1098,92 @@ def _second(cell: Cell, run: Sequence[Word]) -> None:
         cell.readings.append(Reading(engine=SECOND, text=text))
 
 
+def _from_parts(zone: Zone, found: Sequence[Word], boxes: list[BBox | None]
+                ) -> list[BBox | None]:
+    """A Cell no run of words matched, found line by line — spec 0031,
+    step 3. Tesseract reads a row of cells a line at a time across the
+    whole row, so a cell printed in two lines is never one run: c0442's
+    `2` over `Bank clearing day` is read `2 3 4 5 6 7 8`, then `bank
+    clearing day council meeting …`, and its five weeks were left
+    unplaced.
+
+    The Cell's text is cut in two at every point. Where one part is
+    exactly a run of words on one line, the other is looked for on the
+    line straight under it (or over it, for the second part), among the
+    runs that start within the first part's width, matched as `place`
+    matches a whole Cell (`MIN_SIMILARITY`, the same digits). The Cell
+    takes the two runs' box where one place is best; none where two
+    places are as good (`TIE`), or a word in it is inside a box already
+    placed. Only for a Cell of three characters or more."""
+    cells = cells_of(zone)
+    on_line: dict[tuple[int, int, int], list[int]] = {}
+    for index, word in enumerate(found):
+        on_line.setdefault(word.line, []).append(index)
+    exact: dict[str, list[tuple[int, int]]] = {}
+    for indexes in on_line.values():
+        for start in range(len(indexes)):
+            joined = ""
+            for end in range(start, len(indexes)):
+                joined += found[indexes[end]].text
+                exact.setdefault(joined, []).append((indexes[start], indexes[end]))
+    out = list(boxes)
+
+    def free(run: list[int]) -> bool:
+        placed = [box for box in out if box is not None]
+        return not any(found[i].box.overlap_ratio(box) > 0.5 for i in run for box in placed)
+
+    def neighbour(run: list[int], below: bool) -> list[list[int]]:
+        """The runs on the line straight under (or over) a run's words,
+        starting within its width."""
+        box = _union(found, run[0], run[-1])
+        tall = box.bottom - box.top
+        lines = [key for key, indexes in on_line.items() if key != found[run[0]].line
+                 and key[0] == found[run[0]].line[0]]
+        def gap(key: tuple[int, int, int]) -> float:
+            words = [found[i].box for i in on_line[key]]
+            return (min(b.top for b in words) - box.bottom if below
+                    else box.top - max(b.bottom for b in words))
+        near = [key for key in lines if 0 <= gap(key) <= 1.5 * tall]
+        if not near:
+            return []
+        indexes = on_line[min(near, key=gap)]
+        return [indexes[start:end + 1] for start in range(len(indexes))
+                if box.left - tall <= found[indexes[start]].box.left <= box.right
+                for end in range(start, len(indexes))]
+
+    for index, ((cell, _), box) in enumerate(zip(cells, boxes)):
+        target = fold(unraised(cell))
+        if box is not None or len(target) < 3:
+            continue
+        found_at: list[tuple[float, BBox]] = []
+        for cut in range(1, len(target)):
+            for part, rest, below in ((target[:cut], target[cut:], True),
+                                      (target[cut:], target[:cut], False)):
+                for first, last in exact.get(part, []):
+                    known = list(range(first, last + 1))
+                    if not free(known):
+                        continue
+                    for other in neighbour(known, below):
+                        joined = "".join(found[i].text for i in other)
+                        if _digits(joined) != _digits(rest) or not free(other):
+                            continue
+                        score = SequenceMatcher(None, rest, joined, autojunk=False).ratio()
+                        if score >= MIN_SIMILARITY:
+                            both = [found[i].box for i in known + other]
+                            found_at.append((score, BBox(
+                                min(b.left for b in both), min(b.top for b in both),
+                                max(b.right for b in both), max(b.bottom for b in both))))
+        if not found_at:
+            continue
+        found_at.sort(key=lambda item: -item[0])
+        best_score, best = found_at[0]
+        if any(score >= best_score - TIE and box_.overlap_ratio(best) < 0.5
+               for score, box_ in found_at[1:]):
+            continue
+        out[index] = best
+    return out
+
+
 def _inside(box: BBox, found: Sequence[Word]) -> list[Word]:
     """The words tesseract is sure of inside a box no run placed — a grid's
     cell, a box drawn from the ink — in reading order: `statement_0006`'s
@@ -1118,10 +1204,12 @@ def _without_second(cell: Cell) -> None:
         cell.readings[1:] = [r for r in cell.readings[1:] if r.engine != SECOND]
 
 
-def locate(image: ImageArray, document: Document) -> tuple[int, int]:
+def locate(image: ImageArray, document: Document, *, parts: bool = False) -> tuple[int, int]:
     """Set `Cell.bbox` on every Cell that can be placed — and None on every
     one that cannot, so a later round keeps no stale box. Returns (placed,
-    cells). `image` is `Rectified.plain`."""
+    cells). `image` is `Rectified.plain`. `parts` looks for a Cell no run
+    matched line by line (`_from_parts`): a page the parser read, spec
+    0031, step 3."""
     # A mark — a badge, a stamp, a signature — is a figure whose text is
     # printed type: spec 0019, C1, `certificate_0021`'s seal.
     zones = [z for z in document.zones
@@ -1191,6 +1279,8 @@ def locate(image: ImageArray, document: Document) -> tuple[int, int]:
         for fallback in (_from_grid, _from_pairs, _from_ink, _from_marks):
             boxes = fallback(image, zone, boxes)
         boxes = _from_lines(zone, list(found) + more, boxes)
+        if parts:
+            boxes = _from_parts(zone, words_, boxes)
         for (cell, _), box, run in zip(cells_of(zone), boxes, runs):
             cell.bbox = box
             placed += box is not None

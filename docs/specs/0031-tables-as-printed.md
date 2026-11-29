@@ -115,3 +115,62 @@ printed 234 → 232. Twenty pages change.
 | c0095 | same | the form's rows a few pixels nearer their printed height |
 | c0292 | same | |
 | c0424 | same | |
+
+### Step 3, placing — built 2026-11-29, run `T31-3`
+
+**What it does** (`locate._from_parts`, on parsed pages only:
+`locate(…, parts=True)` from `parser_first`): a Cell no run of words
+matched is cut in two at every point. Where one part is exactly a run
+of words on one line, the other is looked for on the line straight under
+it (or over it), among the runs that start within the first part's
+width, matched as a whole Cell is (`MIN_SIMILARITY`, the same digits).
+The Cell takes the two runs' box where one place is best; none where
+two are as good, or where a word is inside a box already placed.
+
+**Measured**, the dev pages against `P30-3`: table cells unplaced 236 →
+191, on seven pages (c0442 29 → 11, c0065 9 → 0, c0221 6 → 1, c0011
+6 → 1, c0052 10 → 5, c0075 9 → 7, c0095 6 → 5), and one prose line on
+c0532. At the page's height 224, the same; named 14, the same.
+
+**By eye**, the eight pages it moves: **4 better, 1 mixed, 3 the same,
+none worse.**
+
+| page | | the element |
+|---|---|---|
+| c0442 | better | the calendar a grid of weeks at about their printed height, its seven columns equal, each day's words at its cell's top |
+| c0052 | better | the return's field rows at their printed height |
+| c0221 | better | the report's section grid in regular type, as printed, where values were big and bold |
+| c0011 | better | the survey's header fields under its title, as printed |
+| c0065 | mixed | the score sheet's rows at their height; two header cells drawn big and bold, their label and value measured as one |
+| c0532 | same | `Pier 9 Hall, Seattle` big and bold as printed, its `VENUE` label with it |
+| c0075 | same | |
+| c0095 | same | |
+
+**Left unplaced**: a cell in three lines (c0442's `7`, `Footpath working
+party`, `09:00`); a footnote mark the reader wrote as a digit (`Bank
+clearing1day`, its `¹` read `1`); a single character (`£`, `0`).
+
+## 6. Outcome — 2026-11-29, `P30-3` to `T31-3`
+
+| | `P30-3` | `T31-3` |
+|---|---|---|
+| table cells placed | 6,429 of 6,665 | 6,474 |
+| tables off their printed extent, budget off | 4,411 px | ~4,000 px |
+| at the page's height | 224 | 224 |
+| named by the check | 14 | 14 |
+
+By eye over the three steps: **9 pages better, 1 mixed, none worse**
+(c0442, c0253, c0134, sample_semantic_0005, c0052, c0221, c0011 better;
+c0065 mixed).
+
+**Tried and dropped**: the page's columns for every table (§2).
+
+**Left**:
+- a cell in three lines or more, a footnote mark read as a digit, a
+  single character (step 3's list);
+- a table whose rows the reader put in the wrong columns: c0079's
+  checklist, its description alone in the first column though printed
+  across three, so its columns stay the browser's;
+- a table drawn wider than printed (c0360's `Precio hora nocturna`);
+- `locate` giving two cells of one text each other's box (c0166's
+  `12.99`), which a column's measure survives but a cell's looks do not.

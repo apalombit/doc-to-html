@@ -512,3 +512,35 @@ class TestOnAPicture:
         locate.locate(image, two)
         assert ([c.bbox for c in one.zones[0].blocks[0].lines]
                 == [c.bbox for c in two.zones[0].blocks[0].lines])
+
+
+class TestACellFoundLineByLine:
+    """Spec 0031, step 3: tesseract reads a row of cells a line at a time,
+    so a cell printed in two lines is no one run of words."""
+
+    def week(self) -> tuple[Zone, list[Word]]:
+        """c0442's calendar: each day's number over its event, the numbers
+        read first across the row, the events after."""
+        zone = table((RowRole.DATA, ["2Bank clearing", "3Council meeting"]))
+        found = [word("2", 10, 20, 1), word("3", 200, 20, 1),
+                 word("Bank", 10, 34, 2), word("clearing", 50, 34, 2),
+                 word("Council", 200, 34, 2), word("meeting", 260, 34, 2)]
+        return zone, found
+
+    def test_each_line_is_found_under_the_one_before(self) -> None:
+        zone, found = self.week()
+        assert place(zone, found) == [None, None]
+        boxes = locate._from_parts(zone, found, [None, None])
+        assert boxes == [at(10, 20, 114, 44), at(200, 20, 316, 44)]
+
+    def test_a_word_another_cell_holds_is_not_taken(self) -> None:
+        zone, found = self.week()
+        assert locate._from_parts(zone, found, [at(0, 15, 120, 50), None])[0] == at(0, 15, 120, 50)
+        assert locate._from_parts(zone, found, [None, at(0, 15, 120, 50)])[0] is None
+
+    def test_two_places_as_good_leave_the_cell_where_it_was(self) -> None:
+        zone = table((RowRole.DATA, ["2Bank clearing"]))
+        found = [word("2", 10, 20, 1), word("2", 200, 20, 1),
+                 word("Bank", 10, 34, 2), word("clearing", 50, 34, 2),
+                 word("Bank", 200, 34, 2), word("clearing", 240, 34, 2)]
+        assert locate._from_parts(zone, found, [None]) == [None]

@@ -310,7 +310,7 @@ def measure(document: Document, rectified: Rectified,
         zone.title_size = title
     document.separators = separators(plain, document.zones, ground=document.style.page_bg,
                                      inverted=rectified.inverted)
-    locate.locate(type_, document)
+    locate.locate(type_, document, parts=True)
     own_lines(type_, document)
     cuts = linebreaks.restore(type_, document)
     furniture.place(document.furniture, document.zones)
