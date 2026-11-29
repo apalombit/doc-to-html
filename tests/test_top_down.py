@@ -317,3 +317,28 @@ class TestThePageHoldsItsHeight:
         html = render(document([prose("one", BBox(0.1, 0.10, 0.9, 0.20), parsed=False)],
                                page_px=1000))
         assert HEIGHT_JS not in html and "data-height" not in html and "data-slot" not in html
+
+
+class TestPartsThePageSetsBesideOneAnother:
+    """`_lanes_of_run`, spec 0030, 1a: rows `_nested` joins that the page
+    sets apart across are drawn side by side, each lane as wide as the
+    page gives it; a row above every other lane stays a row of its own."""
+
+    def zones(self, parsed: bool = True) -> list[Zone]:
+        return [prose("left", BBox(0.05, 0.10, 0.45, 0.20), band=1, parsed=parsed),
+                prose("right", BBox(0.55, 0.12, 0.95, 0.20), band=2, parsed=parsed)]
+
+    def test_they_are_drawn_side_by_side(self) -> None:
+        html = body_of(render(document(self.zones())))
+        assert 'class="columns"' in html and 'class="nest"' not in html
+        assert html.index('class="columns"') < html.index(">left<") < html.index(">right<")
+
+    def test_today_they_are_drawn_as_before(self) -> None:
+        assert 'class="columns"' not in body_of(render(document(self.zones(parsed=False))))
+
+    def test_a_row_above_the_other_lanes_is_its_own_row(self) -> None:
+        """c0218's `Rx` over the patient's fields: in the left lane, its
+        height pushed that lane alone."""
+        zones = [prose("title", BBox(0.05, 0.02, 0.30, 0.08), band=0), *self.zones()]
+        html = body_of(render(document(zones)))
+        assert html.index(">title<") < html.index('class="columns"') < html.index(">left<")

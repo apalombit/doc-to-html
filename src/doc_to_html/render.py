@@ -920,7 +920,8 @@ def _reach_of(rows: list[_Row]) -> float | None:
     return max((row.bottom for row in rows if row.bottom is not None), default=None)
 
 
-def _nested(rows: list[_Row]) -> list[_Row]:
+def _nested(rows: list[_Row], page: _Page,
+            span: tuple[float, float] | None = None) -> list[_Row]:
     """A stack's rows with each run the page sets one inside another drawn
     as one row, on a parsed page (`_SLOTS`): a row starting inside the
     extent of the ones before it joins them, and the run holds the box
@@ -946,9 +947,10 @@ def _nested(rows: list[_Row]) -> list[_Row]:
         elif run:
             tops = [row.top for row in run if row.top is not None]
             bottoms = [row.bottom for row in run if row.bottom is not None]
-            out.append(_Row("nest", "".join(row.markup() for row in run),
-                            [zone for row in run for zone in row.zones],
-                            min(tops), max(bottoms)))
+            laid = _lanes_of_run(run, page, span)
+            out.extend(laid or [_Row(
+                "nest", "".join(row.markup() for row in run),
+                [zone for row in run for zone in row.zones], min(tops), max(bottoms))])
         run.clear()
 
     for row in rows:
@@ -961,6 +963,117 @@ def _nested(rows: list[_Row]) -> list[_Row]:
         run.append(row)
     close()
     return out
+
+
+def _row_box(row: _Row) -> BBox | None:
+    """The box a row's parts take on the page: its frame's, or its Zones'."""
+    if row.box is not None:
+        return row.box
+    boxes = [zone.bbox for zone in row.zones if zone.bbox is not None]
+    return _union(boxes) if boxes and len(boxes) == len(row.zones) else None
+
+
+def _lanes_of_run(run: list[_Row], page: _Page,
+                  span: tuple[float, float] | None) -> list[_Row] | None:
+    """A run `_nested` joins, drawn side by side where the page sets its
+    parts apart across — spec 0030, 1a. The run's Zones fall into lanes
+    by where the page puts them across, a Zone joining the lane its extent
+    (`_extent`: its box with its own frame, so a value set at the right of
+    the box its label heads is the label's lane, c0153) overlaps by more
+    than `SLACK`. **A row in one lane wholly above, or below, every other
+    lane's Zones is no part of the lanes**: it stays a row of its own,
+    before or after them (c0218's `Rx` over the patient's fields, which
+    in the left lane pushed that lane alone). With two lanes or more left,
+    they are drawn as a `columns` Region of their own (`_columns`): each
+    lane as wide as the page gives it across the stack's reach, its Zones
+    in rows of their own as the page's skeleton reads them (`banded`),
+    starting as far down as the page starts them; a frame or a fill the
+    page draws within one lane is drawn round its rows there, one across
+    the lanes is the run's, drawn round it already (`_across`). None
+    where the run is one lane, or holds a Region's rows, which `_columns`
+    and `_grid` lay out already: it stays one row, drawn after one another.
+
+    `_nested` joins rows whose drawn boxes overlap down the page, and
+    some it joins the page sets beside one another: c0112's account
+    number beside the statement's period, ticket_0020's stub beside its
+    main part, c0378's cards, a picture beside its text. Drawn after one
+    another, each added its whole height."""
+    drawing = _DRAWING.get()
+    if drawing is None or any(row.cls in ("columns", "grid") for row in run):
+        return None
+    document, shared, plain = drawing
+    extents = {id(zone): box for row in run for zone in row.zones
+               if (box := _extent([zone], document)) is not None}
+    if len(extents) < sum(len(row.zones) for row in run):
+        return None
+    rows = sorted(run, key=lambda row: row.top if row.top is not None else 0.0)
+    lead: list[_Row] = []
+    trail: list[_Row] = []
+    while len(rows) > 1:
+        lanes = _lanes_across([zone for row in rows for zone in row.zones], extents)
+        if len(lanes) < 2:
+            return None
+        first, last = rows[0], rows[-1]
+        if _apart_from_lanes(first, lanes, below=False):
+            lead.append(rows.pop(0))
+        elif _apart_from_lanes(last, lanes, below=True):
+            trail.insert(0, rows.pop())
+        else:
+            break
+    if len(rows) < 2:
+        return None
+    lanes = _lanes_across([zone for row in rows for zone in row.zones], extents)
+    starts = [min(extents[id(zone)].left for zone in lane) for lane in lanes]
+    reaches = [max(extents[id(zone)].right for zone in lane) for lane in lanes]
+    splits = tuple((reach + after) / 2 for reach, after in zip(reaches, starts[1:]))
+    boxes = [zone.bbox for row in rows for zone in row.zones if zone.bbox is not None]
+    region = Region(top=min(box.top for box in boxes), bottom=max(box.bottom for box in boxes),
+                    flow=Flow.COLUMNS, splits=splits, banded=True)
+    within = {frame for frame in shared if not _across(frame, region)}
+    across = (min(starts[0], span[0]) if span else starts[0],
+              max(reaches[-1], span[1]) if span else reaches[-1])
+    middle = _columns(region, [zone for lane in lanes for zone in lane], document, page,
+                      within, set(plain), across)
+    return [*lead, middle, *trail]
+
+
+def _lanes_across(zones: list[Zone], extents: dict[int, BBox]) -> list[list[Zone]]:
+    """`zones` in lanes, left to right, a Zone joining the lane its extent
+    overlaps across by more than `SLACK` (`_lanes_of_run`)."""
+    lanes: list[list[Zone]] = []
+    reach = 0.0
+    for zone in sorted(zones, key=lambda z: extents[id(z)].left):
+        box = extents[id(zone)]
+        if lanes and box.left < reach - SLACK:
+            lanes[-1].append(zone)
+            reach = max(reach, box.right)
+        else:
+            lanes.append([zone])
+            reach = box.right
+    return lanes
+
+
+def _apart_from_lanes(row: _Row, lanes: list[list[Zone]], *, below: bool) -> bool:
+    """Whether every Zone of `row` lies in one lane, and wholly above (or,
+    `below`, wholly under) every Zone of the other lanes on the page."""
+    members = {id(zone) for zone in row.zones}
+    homes = [lane for lane in lanes if any(id(zone) in members for zone in lane)]
+    if len(homes) != 1 or not row.zones:
+        return False
+    others = [zone.bbox for lane in lanes if lane is not homes[0] for zone in lane
+              if zone.bbox is not None]
+    own = [zone.bbox for zone in row.zones if zone.bbox is not None]
+    if not others or len(own) < len(row.zones):
+        return False
+    if below:
+        return min(box.top for box in own) >= max(box.bottom for box in others) - SLACK
+    return max(box.bottom for box in own) <= min(box.top for box in others) + SLACK
+
+
+_DRAWING: ContextVar[tuple[Document, frozenset[BBox], frozenset[int]] | None] = \
+    ContextVar("_DRAWING", default=None)
+"""The page being drawn, its shared frames and the Zones drawn plain in
+them, while `_body` draws it: what `_lanes_of_run` lays a run out with."""
 
 
 WITHIN = 0.95
@@ -1032,7 +1145,7 @@ def _stack(rows: list[_Row], page: _Page, rules: Sequence[Furniture] = (),
     out: list[str] = []
     pending = sorted(rules, key=lambda r: r.bbox.top)
     above: float | None = None
-    rows = _nested(rows)
+    rows = _nested(rows, page, span)
     starts = _slots(rows)
     for index, row in enumerate(rows):
         boxes = [z.bbox for z in row.zones if z.bbox is not None]
@@ -1170,7 +1283,8 @@ def _gathered(rows: list[_Row], frame: BBox, chains: dict[int, list[BBox]],
     return out
 
 
-def _filled(rows: list[_Row], document: Document, page: _Page) -> list[_Row]:
+def _filled(rows: list[_Row], document: Document, page: _Page,
+            region: Region | None = None) -> list[_Row]:
     """Consecutive rows whose every Zone lies inside one solid fill the page
     draws and no Zone holds, gathered onto that fill and drawn once behind
     them — spec 0016, 3a, as `_lane_fill` paints a lane (`cv_0013`'s
@@ -1182,9 +1296,19 @@ def _filled(rows: list[_Row], document: Document, page: _Page) -> list[_Row]:
     back in pieces. A Zone on it qualifies when it paints no fill or the
     fill's own colour (within `COLOUR_APART`); within `SLACK` of its edge.
     Its padding is the page's, from the fill's top to the first row and
-    from the last row to its bottom, and its ink is readable on it."""
+    from the last row to its bottom, and its ink is readable on it.
+
+    **On a parsed page, a fill that cuts through a Zone is not a ground**
+    (`_cuts`): c0191's Earnings strip, measured down into the table under
+    it, drew the strip twice its height once its lane held it alone
+    (spec 0030, 1a). **In a lane of a banded Region (`region`), a fill
+    across its lanes is not the lane's**: it is drawn round the Region's row, and drawn again
+    in each lane it padded each from its own edges, as tall as itself
+    (spec 0030, 1a)."""
     fills = [item for item in document.furniture
-             if item.kind == "fill" and item.style == "solid" and item.zone is None]
+             if item.kind == "fill" and item.style == "solid" and item.zone is None
+             and not (region is not None and _across(item.bbox, region))
+             and not (_SLOTS.get() is not None and _cuts(item.bbox, document))]
     if not fills:
         return rows
 
@@ -1192,8 +1316,18 @@ def _filled(rows: list[_Row], document: Document, page: _Page) -> list[_Row]:
         boxes = [zone.bbox for zone in row.zones if zone.bbox is not None]
         if not boxes or len(boxes) < len(row.zones):
             return None
+        pictures = (_union(boxes) if all(zone.kind is Kind.FIGURE for zone in row.zones)
+                    else None)
         for item in fills:
             edge = item.bbox
+            if (pictures is not None and pictures.left - SLACK <= edge.left
+                    and edge.right <= pictures.right + SLACK
+                    and pictures.top - SLACK <= edge.top
+                    and edge.bottom <= pictures.bottom + SLACK):
+                # Spec 0030, 1a: a fill inside the pictures it holds is
+                # their own ground, drawn with their pixels: invoice_0002's
+                # logo on its black square, painted across its lane.
+                continue
             if (all(edge.left - SLACK <= b.left and b.right <= edge.right + SLACK
                     and edge.top - SLACK <= b.top and b.bottom <= edge.bottom + SLACK
                     for b in boxes)
@@ -1238,6 +1372,22 @@ def _filled(rows: list[_Row], document: Document, page: _Page) -> list[_Row]:
 
 
 SLACK = 0.01
+
+
+def _cuts(box: BBox, document: Document) -> bool:
+    """Whether `box` runs part way into a Zone: overlaps it by more than
+    `SLACK` each way without holding it whole."""
+    for zone in document.zones:
+        z = zone.bbox
+        if z is None:
+            continue
+        across = min(box.right, z.right) - max(box.left, z.left)
+        down = min(box.bottom, z.bottom) - max(box.top, z.top)
+        held = (box.left - SLACK <= z.left and z.right <= box.right + SLACK
+                and box.top - SLACK <= z.top and z.bottom <= box.bottom + SLACK)
+        if across > SLACK and down > SLACK and not held:
+            return True
+    return False
 """How far past a fill's edge, in shares of the page, a Zone on it may
 reach (`_filled`): a snapped box stops on its ink, and the fill's edge is
 anti-aliased."""
@@ -1264,6 +1414,16 @@ def _within(box: BBox, outer: BBox) -> bool:
 
 
 def _body(document: Document) -> list[str]:
+    """`_drawn`, with the page in hand while it is drawn (`_DRAWING`)."""
+    shared = _shared(document)
+    token = _DRAWING.set((document, frozenset(shared), frozenset(_plain(document, shared))))
+    try:
+        return _drawn(document)
+    finally:
+        _DRAWING.reset(token)
+
+
+def _drawn(document: Document) -> list[str]:
     """Every Band as a row, except where a `columns` Region reads down.
 
     **A page with no `columns` Region is drawn Band by Band.** Where there is
@@ -1372,7 +1532,8 @@ def _across(box: BBox, region: Region) -> bool:
 
 
 def _columns(region: Region, zones: list[Zone], document: Document,
-             page: _Page, shared: set[BBox], plain: set[int]) -> _Row:
+             page: _Page, shared: set[BBox], plain: set[int],
+             across: tuple[float, float] | None = None) -> _Row:
     """One `columns` Region: its lanes side by side, each as wide as the page
     draws it and holding its own Zones in rows worked out among themselves —
     so `2021 — present` sits beside `Senior Structural Engineer` in its lane,
@@ -1399,7 +1560,7 @@ def _columns(region: Region, zones: list[Zone], document: Document,
     for zone in zones:
         assert zone.bbox is not None
         lanes[region.lane_of(zone.bbox)].append(zone)
-    edges = [0.0, *region.splits, 1.0]
+    edges = [across[0] if across else 0.0, *region.splits, across[1] if across else 1.0]
 
     def lane_fill(lane: list[Zone]) -> BBox | None:
         # Spec 0025: a fill round a banded Region's row is drawn round the
@@ -1434,7 +1595,7 @@ def _columns(region: Region, zones: list[Zone], document: Document,
             document, page, inside)
         # Spec 0016, 3a: a lane its fill paints whole is not painted again.
         stacks.append(framed if lane_fill(lane) is not None
-                      else _filled(framed, document, page))
+                      else _filled(framed, document, page, region))
 
     # Spec 0012, G3a: each lane's own rules, and the rule down its left edge.
     anchors = furnish.anchor(document)

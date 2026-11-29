@@ -1,0 +1,192 @@
+# Each part in the room the page gives it: its place, its spacing, its width
+
+**Status: started 2026-11-29.** Alessandro asked for it after spec 0029
+shipped: "can we then fix the 2-3-5 cohesively to have a robust general
+improvement in this regards? keep 4 separate if not related", then
+"write spec 0030 and start working on it". Branch `layout`, arm D2
+(pages the parser read), dev pages only. Baseline `H29`, spec 0029's
+run.
+
+**Read first**: [`0029-page-height-budget.md`](0029-page-height-budget.md)
+§8, [`0028-whole-layout.md`](0028-whole-layout.md) §10 and §11,
+[`../agents/review-criteria.md`](../agents/review-criteria.md).
+
+---
+
+## 1. The principle
+
+**Each part is drawn in the room the page gives it.** That covers
+three things:
+- **its place**: inside, beside or under the parts round it, as the page
+  sets it;
+- **its spacing**: the gap under its Title and between its lines, as
+  printed;
+- **its width**: its lines break where the page breaks them.
+
+A part drawn taller than its room is one fault, and spec 0029's budget
+shows it in three ways:
+- where a gap sits under the part, the gap takes the extra, and two
+  boxes can come to touch (c0574, c0587, c0600, c0529);
+- where nothing under it can, its type comes down (c0399, c0024, c0493,
+  c0167);
+- where even 0.7 does not hold, the check names the page (ticket_0020,
+  c0079, c0072, c0112).
+
+The budget stays as the safety net. Each step here takes height away
+at its source, so the budget has less to hide.
+
+**Not in this spec**: height the render adds outside every row, in its
+own margins (c0492's rule above its first row inside the page frame).
+The measurement below finds none of it inside a row, so it is a
+separate piece of work.
+
+## 2. The measurement, 2026-11-29
+
+`H29` redrawn with the budget off, so each part's overflow shows instead
+of being absorbed. Every row's height past its slot is split over its
+parts, and each part's extra over its printed box goes to a cause.
+180 of the 231 dev pages run over, by about 7,100 px of rows in all.
+The shares point where to look; they are not exact.
+
+| cause | share | pages | e.g. |
+|---|---|---|---|
+| **spacing**: the gap under a Title, the lines' leading, the stylesheet's margins round a part | 44% | ~140 | c0072, c0587, c0493 |
+| **width**: lines that wrap more than printed | 19% | 48 | c0529's title, c0409, c0574's cards |
+| …the same in tables whose cells the parser did not place, so the count cannot be checked | 16% | 69 | c0079, c0075, c0439 |
+| **place**: parts the page sets inside or beside one another, drawn one under another | 18% | 61 | ticket_0020's stub, c0378's cards, c0112's header, c0399's drop cap |
+| **markup**: the parser's ```` ``` ```` lines drawn as text | 2% | 1 | c0024 |
+
+Spacing, split further:
+- **the gap under a Title**: 8 px more than printed on average, over 135
+  Titles;
+- **leading inside a block**: +2.4 px a line. Over 493 prose Zones of
+  three lines or more, the drawn pitch is the printed pitch at the
+  median (deciles 0.90 to 1.18), so this is not a house line height
+  set against the page's;
+- **between two blocks**: +0.5 px, nothing.
+
+**Place, a finding.** `render._nested` joins a row to the one before
+it when their *drawn* boxes overlap, and a drawn box is the type plus
+the stylesheet's margins (`ABOVE_INK`, `BELOW_INK`). Of the height the
+joined rows add, 53% is rows the page sets one *under* another, only
+closer than those margins. Joined, they lose the page's gaps between
+them. The rows the page truly sets beside one another add 18%, and
+those it sets inside another 13%.
+
+## 3. The steps
+
+One at a time, each judged by eye before the next.
+
+1. **Place.**
+   - **1a, beside**: rows `_nested` joins that the page sets side by
+     side, their printed boxes apart across, are drawn side by side.
+     Each lane is as wide as the page gives it and rebuilt for that
+     width, and each starts as far down as the page starts it.
+   - **1b, inside**: a part the page sets inside another, a picture
+     above all (a drop cap, an icon beside its line, a box's number),
+     is drawn at its place in it, to one side, the text running beside
+     it.
+   - **1c, apart**: rows the page sets apart are joined no more, each
+     holding its own slot.
+2. **Spacing**: the gap under each Title and a block's leading from its
+   printed lines.
+3. **Width**: first, for each part that wraps more than printed, trace
+   whether its type is wider than the page's or its box narrower; then
+   mend that.
+4. **Markup**: a line that is only ```` ``` ````, with or without a
+   language name, is the parser's markup, and is dropped.
+
+## 4. How each step is judged
+
+- **Heights**: `python tools/heights.py <label> --previous H29`. The 217
+  pages at the page's height must not fall; the 30 pages whose type the
+  height fit changed and the 20 the check names should fall.
+- **By eye**, against `H29`: the pages that moved most, the pages the
+  step was for, a random ten with the seed recorded. Each is better /
+  same / worse with a sentence naming the element. It ships on net
+  gain, each worse page named.
+- **Tests**: the changed files' tests, the replay of `s14-result/` 21 of
+  21 when shared code moves, and `mypy src/`.
+- **Redraws**: these are render changes, so a step is redrawn from each
+  page's embedded IR in seconds, not with `tools/d2.py`.
+
+## 5. Rules
+
+- Local models only; the vault stays closed.
+- No panel page in a test or to tune anything.
+- Simple and general, with no page-specific rule.
+- Run nothing he has not asked for beyond the redraws a step needs.
+
+## 6. Where things are
+
+- **`render.py`**:
+  - `_nested`, `_stack`, `_slots` (rows and their slots);
+  - `_band`, `_lanes` (a row's parts, laid out against its `span`);
+  - `_columns` (a Region's lanes);
+  - `HEIGHT_JS` (spec 0029's budget).
+- **Runs**: `debug/runs/H29`, gitignored. Rebuild it with `tools/d2.py
+  H29 --pages dev --regions L5-D2-dev --jobs 7` on commit `2032495`.
+
+## 7. Progress
+
+### Step 1a, beside — built 2026-11-29, run `P30-1a`
+
+**What it does** (`render._lanes_of_run`, called from `_nested`):
+- A run `_nested` joins is split into lanes by where the page puts its
+  Zones across, each Zone by its extent with its own frame (`_extent`).
+- A row in one lane wholly above, or below, every other lane stays a row
+  of its own, before or after the lanes.
+- With two lanes or more left, the run is drawn as a `columns` Region of
+  its own through `_columns`, its lanes banded as the page's skeleton
+  reads them; otherwise it stays one row, as before.
+
+**Three guards it needed, each found on a sheet:**
+- **A fill across the lanes is the row's, not each lane's** (`_filled`'s
+  `region`): c0392's "At a glance" box was drawn again in each lane, from
+  each lane's edges, and grew a blank band.
+- **A fill inside the pictures it holds is their own ground**: invoice_0002's
+  logo on its black square was painted across its whole lane.
+- **On a parsed page, a fill that cuts through a Zone is not a ground**
+  (`_cuts`): c0191's Earnings strip, measured down into its table, was
+  drawn twice its height once its lane held it alone.
+
+**Tried and changed:**
+- **Rebuilding each row for its lane** (a `remake` on `_Row`): it reached
+  4 pages, because the rows' parts had already been laid out across the
+  page. Splitting the run's Zones into a Region of their own reaches 65.
+- **Lanes from the Zones' boxes alone**: they split c0153's labels from
+  their values, which sit at the right of the box the label heads, and
+  lost the boxes. The extent, frame included, keeps them together.
+
+**Heights**, against `H29`:
+- at the page's height: 217 → **220**;
+- a tenth or more taller: 6 → 3;
+- named by the check: 20 → 17. ticket_0020 1.61 → 1.00, c0378 1.15 → 1.00,
+  c0112 1.14 → 1.00;
+- type fitted: 30 pages → 33. The three new ones are the three pages
+  above, which the check named before and which now fit: ticket_0020 at
+  0.80 to 0.98, c0378 at 0.88, c0153 at 0.94;
+- no page further from its height.
+
+**By eye**, against `H29`: 65 pages changed; 38 opened (the 20 that
+moved most, the pages each guard moved, a random ten with seed 3001:
+c0157, c0219, c0236, c0265, c0285, c0392, c0458, form_0007,
+nonlatin_0014, probe_flyer). **8 better, 2 mixed, none worse, 28 the
+same.**
+
+| page | | the element |
+|---|---|---|
+| ticket_0020 | better | the stub beside the main part, the flight details in a row under OSL and TRD |
+| c0378 | better | each card's picture beside its chip, title and text |
+| c0112 | better | the account number, statement period and statement number in one row |
+| c0132 | better | the invoice's dates and references in one row; INVOICE beside the firm's name |
+| c0509 | better | venue, city and show time in one row |
+| invoice_0002 | better | the company's address beside the logo |
+| form_0007 | better | the date-of-birth comb and the postcode field their printed width |
+| c0487 | better | the consent line level with the contact line, as printed |
+| c0153 | mixed | each value under its label at the column's right, as printed; the boxes round C7/C8 and C13/C14 lost, which the parser gave as one frame across both |
+| c0571 | mixed | BLAZE beside its icon, as printed; its MOST LOVED chip wraps to two lines |
+
+**Tests**: `TestPartsThePageSetsBesideOneAnother` in
+`tests/test_top_down.py`; `test_drawn.py`, `test_furniture.py`,
+`test_boxes.py`; the replay of `s14-result/` 21 of 21; `mypy src/`.
