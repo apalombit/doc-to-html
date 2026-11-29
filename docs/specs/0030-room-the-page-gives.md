@@ -365,10 +365,12 @@ better; 3 5 better, 1 mixed (c0404); 4 1 better (c0024). 1c was tried
 and dropped (§7).
 
 **Left**, by what the step-0 measure named:
-- **pictures and lines placed nowhere**: c0079, c0075, c0439; c0008's
-  box numbers, also read as cell text;
+- **tables whose cells the parser did not place**, so their line count
+  cannot be checked: c0079, c0075, c0439; c0008's box numbers, also read
+  as cell text;
 - **table cells and boxes narrower than printed**: c0028, c0066, c0253,
   c0328; c0522, c0227;
 - **code in the page's face**: c0024, a face measured per page;
-- **the parts set over a frame** kept apart from this spec (step 0's
-  item 4): c0492, c0516, c0187, c0364, c0529.
+- **height the render adds in its own margins, outside every row**,
+  kept apart from this spec (§1): c0492's rule above its first row
+  inside the page frame; c0516, c0187, c0364, c0529.
