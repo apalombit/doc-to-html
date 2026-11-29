@@ -231,3 +231,58 @@ same, none worse.**
 
 The same: c0008 (one tick box beside its line, the box numbers left),
 c0039.
+
+### Step 1c, apart — tried and dropped 2026-11-29
+
+Joining rows in `_nested` only where their *printed* boxes overlap,
+so rows the page sets one under another keep their own slots: at the
+page's height 220 → 192, 30 pages further, none closer. Apart, each
+row's drawn height still runs past its slot by what the stylesheet
+draws round its ink; joined, those margins had collapsed. So the extra
+height in the joined rows is spacing, and step 2 takes it.
+
+### Step 2, spacing — built 2026-11-29, run `P30-2`
+
+**What it does**, on a page drawn top-down:
+- **No margin below a part's last block** (`SLOTTED_CSS`, `BELOW_MARGIN`,
+  `_closes`): the slot gives the page's gap after the part, and the
+  block's `.4em` was added to it.
+- **The gap under a Title is the page's** (`_title_gap`): from the
+  Title's ink top to the Zone's first placed line, less what the Title's
+  line box and the first block draw round their ink. With the house
+  `.55em`, the drawn gap ran from 16 px short to 12 px long of the
+  page's (deciles over 529 titled Zones); now from 2 px short to 6 px
+  long. Not for a Title in a bar or a card, whose padding is drawn.
+- **A block's leading is its printed pitch** (`_leading`): the median
+  distance between its placed lines' tops, where it is 1.05 to 3 times
+  their ink. 907 blocks on 206 pages. Drawn pitch against printed, over
+  505 prose Zones: deciles 0.90–1.18 before, 0.94–1.06 now.
+
+**Heights**, against `P30-1b`, one part at a time:
+
+| | at the page's height | named | pages type-fitted | Zones type-fitted |
+|---|---|---|---|---|
+| `P30-1b` | 220 | 17 | 35 | 230 |
+| no last margin | 223 | 15 | 25 | 152 |
+| + the Title's gap | 222 | 15 | 25 | 142 |
+| + the leading (`P30-2`) | **224** | **14** | **25** | **139** |
+
+c0587 1.11 → 1.00, c0072 1.27 → 1.00, c0551 1.06 → 1.05. The Title's
+gap alone makes c0551 3% taller: the page sets more room under its
+Titles than the house drew.
+
+**By eye**, against `P30-1b`: every page moved by a few pixels; 28 opened
+(the 12 that moved most, the 6 the step was for, a random ten with seed
+3002: c0004, c0045, c0179, c0331, c0345, c0493, c0536, invoice_0002,
+menu_0012, newsletter_0008). **5 better, none worse, 23 the same.**
+
+| page | | the element |
+|---|---|---|
+| c0072 | better | the W-9 at the page's proportions, no longer a long column |
+| c0587 | better | the four plan cards at their printed sizes, the second row level |
+| c0419 | better | the agenda's entries as close together as printed |
+| c0407 | better | the lead paragraph in three lines, as printed |
+| c0493 | better | the membership card's lines nearer the page |
+
+c0475 the same: a blank band moves from under `Prices effective` to
+above it, the Title `HAND TOOLS` drawn far smaller than printed.

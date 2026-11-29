@@ -53,12 +53,13 @@ class TestARowHoldsItsSlot:
     distance from its top to the next row's, no margin; the house's never."""
 
     def test_the_next_row_starts_where_the_page_starts_it(self) -> None:
-        # Each drawn box starts 0.31 em above its ink and ends 0.62 below
-        # (`ABOVE_INK`, `BELOW_INK`): 96.9 to 206.2, then 246.9 to 356.2.
+        # Each drawn box starts 0.31 em above its ink and ends 0.22 below,
+        # its last block's margin not drawn (`ABOVE_INK`, `BELOW_INK`,
+        # `BELOW_MARGIN`): 96.9 to 202.2, then 246.9 to 352.2.
         zones = [prose("one", BBox(0.1, 0.10, 0.9, 0.20), band=0),
                  prose("two", BBox(0.1, 0.25, 0.9, 0.35), band=1)]
         html = body_of(render(document(zones)))
-        assert floors(html) == [150, 109]
+        assert floors(html) == [150, 105]
         assert not re.search(r"margin-bottom:[1-9]", html)
 
     def test_today_a_row_is_followed_by_a_margin(self) -> None:
@@ -76,7 +77,7 @@ class TestARowHoldsItsSlot:
                  prose("inside", BBox(0.1, 0.20, 0.9, 0.30), band=1),
                  prose("after", BBox(0.1, 0.60, 0.9, 0.70), band=2)]
         html = body_of(render(document(zones)))
-        assert floors(html) == [500, 109]
+        assert floors(html) == [500, 105]
         assert html.index('class="nest"') < html.index(">table<") < html.index(">inside<")
 
 
@@ -376,3 +377,30 @@ class TestAPictureInsideItsText:
         html = self.page(BBox(0.10, 0.10, 0.12, 0.12),
                          ("Accessible entrance", BBox(0.14, 0.105, 0.60, 0.115)), parsed=False)
         assert 'class="inset"' not in html
+
+
+class TestSpacingAsPrinted:
+    """Spec 0030, step 2: on a page drawn top-down, a part's last block
+    draws no margin below it, a Title's gap and a block's leading are the
+    page's."""
+
+    def test_a_parts_last_block_draws_no_margin_below(self) -> None:
+        css = "section.zone > :last-child, section.zone > .zone-body > :last-child"
+        assert css in render(document([prose("one", BBox(0.1, 0.10, 0.9, 0.20))]))
+        assert css not in render(document([prose("one", BBox(0.1, 0.10, 0.9, 0.20),
+                                                 parsed=False)]))
+
+    def test_the_gap_under_a_title_is_the_pages(self) -> None:
+        """Title ink at 100, first line at 140: 40 px less what the Title's
+        line box (0.95 × 10 px × 1.17) and the paragraph (0.31 × 10 px)
+        draw round their ink — 25.8 px."""
+        zone = prose("Body", BBox(0.1, 0.10, 0.9, 0.20), title="Heading")
+        zone.blocks[0].lines = [cell("Body", ENGINE, BBox(0.1, 0.14, 0.9, 0.15))]
+        assert re.search(r'<h2 class="zone-title" style="[^"]*padding-bottom:26px',
+                         body_of(render(document([zone]))))
+
+    def test_a_blocks_leading_is_its_printed_pitch(self) -> None:
+        zone = prose("one", BBox(0.1, 0.10, 0.9, 0.20))
+        zone.blocks[0].lines = [cell("one", ENGINE, BBox(0.1, 0.100, 0.9, 0.110)),
+                                cell("two", ENGINE, BBox(0.1, 0.118, 0.9, 0.128))]
+        assert "line-height:18.0px" in body_of(render(document([zone])))

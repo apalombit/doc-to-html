@@ -228,6 +228,12 @@ a list, 0.31 and 0.22. So the figure is subtracted per side, by what each
 row opens and closes with.
 """
 
+BELOW_MARGIN = {"p": 0.4, "h1": 0.35}
+"""What of `BELOW_INK` is the block's own margin below — `p`'s and
+`ul`'s `.4em`, `h1`'s `.35em` of its own size — which a page drawn
+top-down does not draw after a part's last block (`SLOTTED_CSS`),
+so `_closes` leaves it out there."""
+
 FILLED_PAD = 0.9
 """`section.filled > .zone-body`'s padding, in ems: a titled Zone with a fill
 of its own reaches this much further below its ink."""
@@ -262,9 +268,11 @@ def _closes(zone: Zone, *, plain: bool = False) -> float:
     if zone.kind is Kind.FIGURE:
         return padded
     last = zone.blocks[-1] if zone.blocks else None
+    slotted = _SLOTS.get() is not None
     if last is not None and last.kind == "heading":
-        return BELOW_INK["h1"] * (last.size or 1.6) + padded
-    return BELOW_INK["p"] + padded
+        own = BELOW_INK["h1"] - (BELOW_MARGIN["h1"] if slotted else 0.0)
+        return own * (last.size or 1.6) + padded
+    return BELOW_INK["p"] - (BELOW_MARGIN["p"] if slotted else 0.0) + padded
 
 
 def _own_frame(zone: Zone) -> bool:
@@ -2396,6 +2404,9 @@ def _section(zone: Zone, body: str, document: Document, *, plain: bool,
         classes += " filled grounded" if _on_its_ground(zone, document) else " filled"
 
     own, titled, lead = _furnished(zone, document, plain=plain)
+    gap = _title_gap(zone, document, classes)
+    if gap:
+        titled = ";".join(part for part in (titled, gap) if part)
     # The Title's own ink, where it is not the one it would be drawn in.
     house = document.style.ink if document.style is not None else None
     if zone.fill is not None and not plain:
@@ -2419,6 +2430,37 @@ def _section(zone: Zone, body: str, document: Document, *, plain: bool,
     if title:
         body = f'<div class="zone-body">{body}</div>'
     return f'<section class="{classes}"{style_of}>{lead}{title}{body}</section>'
+
+
+TITLE_INK = 0.33
+"""How far below its line box's top a Title's ink starts, in ems of its
+own size: `ABOVE_INK["title"]` less `h2.zone-title`'s `.55em` padding."""
+
+LINE_HEIGHT = 1.5
+"""The house line height (`body`'s `font`), which a Title inherits."""
+
+
+def _title_gap(zone: Zone, document: Document, classes: str) -> str:
+    """The space under a Zone's Title, as the page prints it, on a page
+    drawn top-down (`_SLOTS`) — spec 0030, step 2: from the Title's ink top
+    (the Zone's top, as `_opens` takes it) to its first placed line, less
+    what the Title's line box reaches below its ink and what the first
+    block draws above its own (`_opens` of the Zone without its Title).
+    The house drew `.55em` under every Title, over 135 dev Titles 8 px
+    more than printed on average. '' for a Title in a bar or a card, whose
+    padding is drawn round it, and where the page's line is not placed."""
+    if (_SLOTS.get() is None or not zone.title or zone.bbox is None
+            or zone.title_fill is not None or "boxed" in classes
+            or ("filled" in classes and "grounded" not in classes)):
+        return ""
+    placed = furnish._entries(zone)
+    if not placed:
+        return ""
+    page = _page(document)
+    size = (zone.title_size or 0.95) * page.body
+    printed = (min(box.top for box in placed) - zone.bbox.top) * page.y
+    drawn = size * (LINE_HEIGHT - TITLE_INK) + _opens(replace(zone, title=None)) * page.body
+    return f"padding-bottom:{_px(printed - drawn)}"
 
 
 def _reach(zone: Zone) -> list[BBox]:
@@ -3341,9 +3383,13 @@ Measured first, over the 200 panel pages of M3-D2-panel: of what the
 80 pages drawn a tenth or more too tall added, 4% was type set longer
 than printed, the rest space the render drew round it."""
 
-SLOTTED_CSS = ".band { flex-wrap:nowrap; }"
+SLOTTED_CSS = (".band { flex-wrap:nowrap; }"
+               " section.zone > :last-child, section.zone > .zone-body > :last-child"
+               " { margin-bottom:0; }")
 """What a page drawn top-down (`_SLOTS`) changes in the stylesheet: the
-parts of a row stay side by side."""
+parts of a row stay side by side, and a part's last block draws no margin
+below it — spec 0030, step 2: the slot gives the page's gap after the
+part, and the margin added to it (`BELOW_MARGIN`)."""
 
 
 FIT_STEP = 0.02
@@ -5085,12 +5131,43 @@ def _common_look(cells: list[Cell], *, sized: bool = True, bold: bool = False,
 
 def _li_style(block: Block, document: Document, spaced: str = "") -> str:
     """A list item's `style`, its own look added to any it already has."""
-    looked = _common_look(block.lines, house=_house(document))
+    looked = ";".join(part for part in (_common_look(block.lines, house=_house(document)),
+                                        _leading(block, document)) if part)
     if not looked:
         return spaced
     if spaced:
         return spaced[:-1] + ";" + looked + '"'
     return f' style="{looked}"'
+
+
+def _leading(block: Block, document: Document) -> str:
+    """A Block's line height as the page prints its lines, on a page drawn
+    top-down (`_SLOTS`) — spec 0030, step 2: the median distance from one
+    placed line's top to the next's. Over 493 dev prose Zones the house's
+    1.5 drew the pitch 0.90 to 1.18 of the page's (deciles). '' for a
+    Block of one placed line, or one whose lines the page does not set
+    one under another at a pitch a line can hold (`LEADING`)."""
+    if _SLOTS.get() is None:
+        return ""
+    boxes = [line.bbox for line in block.lines if line.bbox is not None]
+    if len(boxes) < 2 or len(boxes) < len(block.lines):
+        return ""
+    pitches = [b.top - a.top for a, b in zip(boxes, boxes[1:])]
+    if any(pitch <= 0 for pitch in pitches):
+        return ""
+    page = _page(document)
+    pitch = median(pitches) * page.y
+    ink = median(box.bottom - box.top for box in boxes) * page.y
+    if not LEADING[0] * ink <= pitch <= LEADING[1] * ink:
+        return ""
+    return f"line-height:{pitch:.1f}px"
+
+
+LEADING = (1.05, 3.0)
+"""The pitch a Block's lines are drawn at, as a share of their ink's
+height, within which it is the page's leading (`_leading`): closer, the
+lines overlap; further apart, the page sets space between them that is
+not leading."""
 
 
 def _block(block: Block, document: Document, spacing: str = "",
@@ -5104,12 +5181,15 @@ def _block(block: Block, document: Document, spacing: str = "",
         size = f"font-size:{measured:.2f}em" if measured else ""
         if "font-family" not in looked:
             size = ";".join(part for part in (size, _display(measured or 1.6)) if part)
-        both = ";".join(part for part in (size, looked, spacing) if part)
+        both = ";".join(part for part in (size, looked, spacing, _leading(block, document))
+                        if part)
         return f"<h1{_styled(both)}>{_lines(block, document, lane)}</h1>"
     looked = _common_look(block.lines, house=_house(
         document, muted=block.kind == "attribution"))
+    leading = _leading(block, document)
     style = _styled(";".join(part for part in (looked, spacing,
-                                                _indent(block, _page(document))) if part))
+                                                _indent(block, _page(document)), leading)
+                             if part))
     if block.kind == "quote":
         return f"<blockquote{style}>{_lines(block, document, lane)}</blockquote>"
     if block.kind == "attribution":
@@ -5117,7 +5197,7 @@ def _block(block: Block, document: Document, spacing: str = "",
     cap = _cap(block, document)
     if cap:
         style = _styled(";".join(part for part in (
-            looked, spacing, _indent(block, _page(document)), cap) if part))
+            looked, spacing, _indent(block, _page(document)), cap, leading) if part))
         return f'<p class="cap"{style}>{_lines(block, document, lane)}</p>'
     if block.kind in KEEPS_ITS_LINES:
         house = _house(document)
