@@ -155,9 +155,15 @@ clearing1day`, its `¹` read `1`); a single character (`£`, `0`).
 | | `P30-3` | `T31-3` |
 |---|---|---|
 | table cells placed | 6,429 of 6,665 | 6,474 |
-| tables off their printed extent, budget off | 4,411 px | ~4,000 px |
+| tables off their printed extent, budget off | 4,411 px | 3,930 px |
 | at the page's height | 224 | 224 |
 | named by the check | 14 | 14 |
+
+Lines drawn past the printed, per cell: c0065's header grid 0 → 6, its
+cells drawn big and bold (the mixed page); the rest within a line or
+two either way. c0442's count, 5 → 23, is the measure's: it takes a
+table's median cell for one line, and every cell of the calendar is
+printed in two.
 
 By eye over the three steps: **9 pages better, 1 mixed, none worse**
 (c0442, c0253, c0134, sample_semantic_0005, c0052, c0221, c0011 better;
