@@ -514,8 +514,8 @@ class TestOnAPicture:
                 == [c.bbox for c in two.zones[0].blocks[0].lines])
 
 
-class TestACellFoundLineByLine:
-    """Spec 0031, step 3: tesseract reads a row of cells a line at a time,
+class TestACellFoundAsAStackOfLines:
+    """Spec 0032, step 1: tesseract reads a row of cells a line at a time,
     so a cell printed in two lines is no one run of words."""
 
     def week(self) -> tuple[Zone, list[Word]]:
@@ -529,18 +529,102 @@ class TestACellFoundLineByLine:
 
     def test_each_line_is_found_under_the_one_before(self) -> None:
         zone, found = self.week()
-        assert place(zone, found) == [None, None]
-        boxes = locate._from_parts(zone, found, [None, None])
+        runs: list[tuple[int, int] | None] = [None, None]
+        assert place(zone, found, runs) == [None, None]
+        boxes, stacks = locate._from_stack(zone, found, [None, None], runs)
         assert boxes == [at(10, 20, 114, 44), at(200, 20, 316, 44)]
+        assert stacks == {0: [0, 2, 3], 1: [1, 4, 5]}
 
     def test_a_word_another_cell_holds_is_not_taken(self) -> None:
         zone, found = self.week()
-        assert locate._from_parts(zone, found, [at(0, 15, 120, 50), None])[0] == at(0, 15, 120, 50)
-        assert locate._from_parts(zone, found, [None, at(0, 15, 120, 50)])[0] is None
+        held = at(0, 15, 120, 50)
+        assert locate._from_stack(zone, found, [None, held], [None, None])[0][0] is None
 
     def test_two_places_as_good_leave_the_cell_where_it_was(self) -> None:
         zone = table((RowRole.DATA, ["2Bank clearing"]))
         found = [word("2", 10, 20, 1), word("2", 200, 20, 1),
                  word("Bank", 10, 34, 2), word("clearing", 50, 34, 2),
                  word("Bank", 200, 34, 2), word("clearing", 240, 34, 2)]
-        assert locate._from_parts(zone, found, [None]) == [None]
+        assert locate._from_stack(zone, found, [None], [None])[0] == [None]
+
+    def test_a_cell_placed_on_its_label_alone_takes_its_value(self) -> None:
+        """c0065's `1 APPLICANT LAST NAME` over `HOLLOWAY`, read beside the
+        next field's label, so its run is the label alone."""
+        zone = table((RowRole.DATA, ["1 APPLICANT LAST NAME HOLLOWAY", "2 FIRST NAME DESMOND"]))
+        found = [word("1", 10, 20, 1), word("APPLICANT", 20, 20, 1),
+                 word("LAST", 100, 20, 1), word("NAME", 140, 20, 1),
+                 word("2", 200, 20, 1), word("FIRST", 210, 20, 1), word("NAME", 260, 20, 1),
+                 word("HOLLOWAY", 10, 34, 2), word("DESMOND", 200, 34, 2)]
+        runs: list[tuple[int, int] | None] = [None, None]
+        boxes = place(zone, found, runs)
+        assert boxes[0] == at(10, 20, 172, 30)
+        boxes, _ = locate._from_stack(zone, found, boxes, runs)
+        assert boxes == [at(10, 20, 172, 44), at(200, 20, 292, 44)]
+
+    def test_a_prose_line_no_run_placed_is_found_as_a_stack(self) -> None:
+        """c0532's `Pier 9 Hall, Seattle`, printed in two lines, as spec
+        0031's `_from_parts` found it."""
+        found = [word("Pier", 10, 20, 1), word("9", 50, 20, 1), word("Hall,", 66, 20, 1),
+                 word("Seattle", 10, 34, 2)]
+        boxes, _ = locate._from_stack(prose("Pier 9 Hall, Seattle"), found, [None], [None])
+        assert boxes == [at(10, 20, 106, 44)]
+
+    def test_a_word_another_cell_holds_opens_the_stack_and_is_left_out(self) -> None:
+        """c0532's `VENUE`, the label line's, over `Pier 9 Hall,` and
+        `Seattle`: the cell is the two lines under it."""
+        found = [word("VENUE", 10, 6, 0), word("Pier", 10, 20, 1), word("9", 50, 20, 1),
+                 word("Hall,", 66, 20, 1), word("Seattle", 10, 34, 2)]
+        held = at(0, 4, 200, 17)
+        boxes, stacks = locate._from_stack(prose("VENUE Pier 9 Hall, Seattle"), found,
+                                           [None, held], [None, None])
+        assert boxes[0] == at(10, 20, 106, 44)
+        assert stacks[0] == [1, 2, 3, 4]
+
+    def test_a_word_another_cell_holds_under_the_first_line_rules_it_out(self) -> None:
+        """c0328's `Mrs P.` inside a box drawn too wide for its neighbour:
+        `LANDLORD` over `Whitcombe` alone is not the cell."""
+        zone = table((RowRole.DATA, ["LANDLORD Mrs P. Whitcombe"]))
+        found = [word("LANDLORD", 10, 20, 1), word("Mrs", 10, 34, 2), word("P.", 42, 34, 2),
+                 word("Whitcombe", 66, 34, 2)]
+        held = at(0, 30, 60, 50)
+        assert locate._from_stack(zone, found, [None, held], [None, None])[0][0] is None
+
+    def test_a_line_does_not_run_on_over_a_column_gap(self) -> None:
+        """c0075's `(c) Check here if the` over `qualifying person`, beside
+        the next column's `(d) Qualified`, which it took for its own
+        `qualifying`: the stack stops at the gap, in its own column."""
+        zone = table((RowRole.DATA, ["Check here if the qualifying person"]))
+        found = [word("Check", 10, 20, 1), word("here", 58, 20, 1), word("if", 98, 20, 1),
+                 word("the", 122, 20, 1), word("Qualified", 220, 20, 1),
+                 word("person", 10, 34, 2)]
+        boxes, _ = locate._from_stack(zone, found, [None], [None])
+        assert boxes == [at(10, 20, 146, 44)]
+
+
+class TestACellCutAtItsPrintedLines:
+    """Spec 0032, step 2: a table cell placed on two printed lines is cut
+    where the page breaks it, each line after the first a `Cell.below`."""
+
+    def test_a_label_glued_to_its_value_is_cut_between_them(self) -> None:
+        """c0052's `A1 FIRST NAME AND MIDDLE INITIALCorinne M.`"""
+        found = [word("A1", 10, 20, 1), word("FIRST", 30, 20, 1), word("INITIAL", 80, 20, 1),
+                 word("Corinne", 10, 34, 2), word("M.", 70, 34, 2)]
+        pieces = locate._in_lines(cell("A1 FIRST INITIALCorinne M."), found)
+        assert pieces is not None
+        assert [p.text for p in pieces] == ["A1 FIRST INITIAL", "Corinne M."]
+        assert [p.bbox for p in pieces] == [at(10, 20, 136, 30), at(10, 34, 86, 44)]
+
+    def test_a_bracket_opens_the_line_after_a_glued_cut(self) -> None:
+        """c0052's `A9 DAYTIME TELEPHONE(502) 555-0136`."""
+        found = [word("TELEPHONE", 10, 20, 1), word("(502)", 10, 34, 2), word("555", 60, 34, 2)]
+        pieces = locate._in_lines(cell("TELEPHONE(502) 555"), found)
+        assert pieces is not None
+        assert [p.text for p in pieces] == ["TELEPHONE", "(502) 555"]
+
+    def test_one_printed_line_is_not_cut(self) -> None:
+        found = [word("Oil", 10, 20, 1), word("level", 40, 20, 1)]
+        assert locate._in_lines(cell("Oil level"), found) is None
+
+    def test_a_run_wrapping_into_another_column_is_not_cut(self) -> None:
+        found = [word("Total", 200, 20, 1), word("due", 10, 34, 2)]
+        assert locate._in_lines(cell("Total due"), found) is None

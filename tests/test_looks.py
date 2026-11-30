@@ -325,6 +325,16 @@ class TestTheLineMeasured:
         measured = looks._glyph(ink > 0, "3a Check the box")
         assert measured is not None and abs(measured - cap) <= 2
 
+    def test_a_closing_stop_alone_is_no_size_of_its_own(self) -> None:
+        # Spec 0032: c0065's `DESMOND R.`, its `R` counted with the name,
+        # so the part left was the full stop: ` R.` drawn at 0.25.
+        ink = np.zeros((16, 120), bool)
+        for letter in range(8):
+            left = 4 + 9 * letter + 4 * (letter == 7)
+            ink[3:13, left:left + 6] = True
+        ink[11:13, 80:82] = True
+        assert looks._two_sizes(ink, "DESMOND R.", 10.0) is None
+
     def test_a_box_that_does_not_hold_its_line_reads_nothing(self) -> None:
         # c0198's boxes 3px tall across a struck-through row: the line
         # measured 2px where its type is 8. Nothing is read off it.

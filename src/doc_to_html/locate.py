@@ -1098,90 +1098,250 @@ def _second(cell: Cell, run: Sequence[Word]) -> None:
         cell.readings.append(Reading(engine=SECOND, text=text))
 
 
-def _from_parts(zone: Zone, found: Sequence[Word], boxes: list[BBox | None]
-                ) -> list[BBox | None]:
-    """A Cell no run of words matched, found line by line — spec 0031,
-    step 3. Tesseract reads a row of cells a line at a time across the
-    whole row, so a cell printed in two lines is never one run: c0442's
-    `2` over `Bank clearing day` is read `2 3 4 5 6 7 8`, then `bank
-    clearing day council meeting …`, and its five weeks were left
-    unplaced.
+STACK_GAP = 1.5
+"""How far under one line of a cell, in that line's height, the next may
+stand: c0052's labels stand 0.3 to 0.6 of a line over their values."""
 
-    The Cell's text is cut in two at every point. Where one part is
-    exactly a run of words on one line, the other is looked for on the
-    line straight under it (or over it, for the second part), among the
-    runs that start within the first part's width, matched as `place`
-    matches a whole Cell (`MIN_SIMILARITY`, the same digits). The Cell
-    takes the two runs' box where one place is best; none where two
-    places are as good (`TIE`), or a word in it is inside a box already
-    placed. Only for a Cell of three characters or more."""
+WORD_GAP = 3
+"""The widest space, in letters of the words either side, a run of a
+stack's line steps over: a word space is about one. c0075's `(c) Check
+here if the` ran on over its column's rule into `(d) Qualified`, seven
+letters off, and took it for the cell's `qualifying`."""
+
+OPENS = ("Ps", "Pi", "Sc")
+"""What opens the line after a cut where the parser glued two lines with no
+space: a bracket, a quote, a currency sign — c0052's `TELEPHONE(502)`."""
+
+
+def _from_stack(zone: Zone, found: Sequence[Word], boxes: list[BBox | None],
+                runs: list[tuple[int, int] | None]
+                ) -> tuple[list[BBox | None], dict[int, list[int]]]:
+    """A Cell found as a stack of lines — spec 0032, step 1. The parser
+    returns a cell printed in two lines or more as one line of text where
+    it drops the break — c0052's `A1 FIRST NAME AND MIDDLE
+    INITIALCorinne M.`, a label over its value — and tesseract reads a row
+    of cells a line at a time across the row, so the cell's words are no
+    one run: it was left unplaced, or placed on its label alone. A line
+    of any Zone no run placed is looked for too, as spec 0031's
+    `_from_parts` did: c0532's `VENUE Pier 9 Hall, Seattle`.
+
+    A stack is a run of words on one line matching the start of the Cell,
+    then a run on each line straight under it (`STACK_GAP`), starting
+    within the first line's width, no run stepping over a gap wider than
+    `WORD_GAP` letters; the stack is matched as `place` matches
+    a whole Cell (`MIN_SIMILARITY`, the same digits). Looked for where no
+    run placed the Cell, or, in a table's body, its run is three letters
+    or more shorter than its text — only part of it. The Cell takes the stack's box where one
+    place is best and better than its run by more than `TIE`; none where
+    two places are as good. A word inside a box already placed is another
+    Cell's. On the stack's first line it may open the stack, which is
+    matched and placed on the lines under it — c0532's `VENUE`, printed
+    once over three columns and read by the parser into its line of labels
+    and into `VENUE Pier 9 Hall, Seattle` both. Under the first line it
+    rules the stack out: c0328's `Mrs P.`, inside a box drawn too wide
+    for its neighbour, left `LANDLORD` over `Whitcombe` alone.
+    Returns the boxes, and each Cell placed so the words that placed it."""
     cells = cells_of(zone)
-    on_line: dict[tuple[int, int, int], list[int]] = {}
-    for index, word in enumerate(found):
-        on_line.setdefault(word.line, []).append(index)
-    exact: dict[str, list[tuple[int, int]]] = {}
-    for indexes in on_line.values():
-        for start in range(len(indexes)):
-            joined = ""
-            for end in range(start, len(indexes)):
-                joined += found[indexes[end]].text
-                exact.setdefault(joined, []).append((indexes[start], indexes[end]))
+    built = _built(zone)
     out = list(boxes)
+    stacks: dict[int, list[int]] = {}
+    on_line: dict[tuple[int, int, int], list[int]] = {}
+    for position, word in enumerate(found):
+        on_line.setdefault(word.line, []).append(position)
+    for indexes in on_line.values():
+        indexes.sort(key=lambda i: found[i].box.left)
 
-    def free(run: list[int]) -> bool:
-        placed = [box for box in out if box is not None]
-        return not any(found[i].box.overlap_ratio(box) > 0.5 for i in run for box in placed)
+    def box_of(indexes: Sequence[int]) -> BBox:
+        return BBox(min(found[i].box.left for i in indexes), min(found[i].box.top for i in indexes),
+                    max(found[i].box.right for i in indexes),
+                    max(found[i].box.bottom for i in indexes))
 
-    def neighbour(run: list[int], below: bool) -> list[list[int]]:
-        """The runs on the line straight under (or over) a run's words,
-        starting within its width."""
-        box = _union(found, run[0], run[-1])
+    def under(indexes: Sequence[int]) -> list[int] | None:
+        box = box_of(indexes)
         tall = box.bottom - box.top
-        lines = [key for key, indexes in on_line.items() if key != found[run[0]].line
-                 and key[0] == found[run[0]].line[0]]
-        def gap(key: tuple[int, int, int]) -> float:
-            words = [found[i].box for i in on_line[key]]
-            return (min(b.top for b in words) - box.bottom if below
-                    else box.top - max(b.bottom for b in words))
-        near = [key for key in lines if 0 <= gap(key) <= 1.5 * tall]
-        if not near:
-            return []
-        indexes = on_line[min(near, key=gap)]
-        return [indexes[start:end + 1] for start in range(len(indexes))
-                if box.left - tall <= found[indexes[start]].box.left <= box.right
-                for end in range(start, len(indexes))]
+        polarity = found[indexes[0]].line[0]
+        best: tuple[float, list[int]] | None = None
+        for key, words_ in on_line.items():
+            gap = min(found[i].box.top for i in words_) - box.bottom
+            if key[0] == polarity and -0.2 * tall <= gap <= STACK_GAP * tall and (
+                    best is None or gap < best[0]):
+                best = (gap, words_)
+        return None if best is None else best[1]
 
+    def spaced(one: int, other: int) -> bool:
+        """Whether word `other` follows word `one` on its line as a word
+        does, no further off than `WORD_GAP` letters."""
+        a, b = found[one], found[other]
+        letter = ((a.box.right - a.box.left) + (b.box.right - b.box.left)) / max(
+            1, len(a.text) + len(b.text))
+        return b.box.left - a.box.right <= WORD_GAP * letter
+
+    body = len(_body_of(zone))
     for index, ((cell, _), box) in enumerate(zip(cells, boxes)):
         target = fold(unraised(cell))
-        if box is not None or len(target) < 3:
+        if id(cell) in built or cell.below or len(target) < 3:
             continue
-        found_at: list[tuple[float, BBox]] = []
-        for cut in range(1, len(target)):
-            for part, rest, below in ((target[:cut], target[cut:], True),
-                                      (target[cut:], target[:cut], False)):
-                for first, last in exact.get(part, []):
-                    known = list(range(first, last + 1))
-                    if not free(known):
-                        continue
-                    for other in neighbour(known, below):
-                        joined = "".join(found[i].text for i in other)
-                        if _digits(joined) != _digits(rest) or not free(other):
-                            continue
-                        score = SequenceMatcher(None, rest, joined, autojunk=False).ratio()
-                        if score >= MIN_SIMILARITY:
-                            both = [found[i].box for i in known + other]
-                            found_at.append((score, BBox(
-                                min(b.left for b in both), min(b.top for b in both),
-                                max(b.right for b in both), max(b.bottom for b in both))))
-        if not found_at:
+        run = runs[index]
+        if box is None:
+            current = 0.0
+        elif run is None or zone.kind is not Kind.TABLE or index >= body:
             continue
-        found_at.sort(key=lambda item: -item[0])
-        best_score, best = found_at[0]
-        if any(score >= best_score - TIE and box_.overlap_ratio(best) < 0.5
-               for score, box_ in found_at[1:]):
+        else:
+            joined = "".join(word.text for word in found[run[0]:run[1] + 1])
+            if len(target) - len(joined) < 3:
+                continue
+            current = SequenceMatcher(None, target, joined, autojunk=False).ratio()
+        taken = [b for at_, b in enumerate(out) if b is not None and at_ != index]
+
+        def held(word: int, taken: list[BBox] = taken) -> bool:
+            """Whether another Cell's box holds the word."""
+            return any(found[word].box.overlap_ratio(b) > 0.5 for b in taken)
+
+        longest = int(len(target) * 1.5) + 3
+        digits = _digits(target)
+        candidates: list[tuple[float, list[int]]] = []
+
+        def opens(part: str) -> float:
+            """How well `part` reads as the start of the Cell; 0 under
+            `MIN_SIMILARITY`."""
+            matcher = SequenceMatcher(None, part, target[:len(part)], autojunk=False)
+            if matcher.quick_ratio() < MIN_SIMILARITY:
+                return 0.0
+            ratio = matcher.ratio()
+            return ratio if ratio >= MIN_SIMILARITY else 0.0
+
+        def grow(stack: list[list[int]], joined: str) -> None:
+            """The stack's next line: every end of its run tried as the
+            Cell's last line, and the stack grown on one — the longest of
+            those that continue the Cell best, within `TIE`. One, so the
+            search stays linear in the lines: c0072's long cells over lines
+            of short words, every end continuing the Cell, had it branch on
+            each line."""
+            if len(joined) >= len(target):
+                return
+            following = under(stack[-1])
+            first = box_of(stack[0])
+            tall = first.bottom - first.top
+            starts = [at_ for at_, i in enumerate(following or [])
+                      if first.left - tall <= found[i].box.left <= first.right]
+            if following is None or not starts:
+                return
+            part = joined
+            ends: list[tuple[float, list[int], str]] = []
+            for end in range(starts[0], len(following)):
+                if end > starts[0] and not spaced(following[end - 1], following[end]):
+                    break
+                part += found[following[end]].text
+                if len(part) > longest:
+                    break
+                line = following[starts[0]:end + 1]
+                under_first = [i for line_ in stack[1:] for i in line_] + line
+                own = [i for i in stack[0] if not held(i)] + under_first
+                text = "".join(found[i].text for i in own)
+                if (not any(held(i) for i in under_first)
+                        and len({found[i].line for i in own}) >= 2
+                        and _digits(text) == digits):
+                    score = SequenceMatcher(None, target, text, autojunk=False).ratio()
+                    if score >= MIN_SIMILARITY:
+                        candidates.append((score, own))
+                ratio = opens(part)
+                if ratio:
+                    ends.append((ratio, line, part))
+            if ends:
+                best = max(ratio for ratio, _, _ in ends)
+                _, line, part = [end_ for end_ in ends if end_[0] >= best - TIE][-1]
+                grow(stack + [line], part)
+
+        for indexes in on_line.values():
+            for start in range(len(indexes)):
+                part = ""
+                for end in range(start, len(indexes)):
+                    if end > start and not spaced(indexes[end - 1], indexes[end]):
+                        break
+                    part += found[indexes[end]].text
+                    if len(part) > longest:
+                        break
+                    if opens(part):
+                        grow([indexes[start:end + 1]], part)
+        if not candidates:
             continue
-        out[index] = best
-    return out
+        candidates.sort(key=lambda item: -item[0])
+        best_score, best = candidates[0]
+        place_ = box_of(best)
+        if best_score <= current + TIE or any(
+                score >= best_score - TIE and box_of(other).overlap_ratio(place_) < 0.5
+                for score, other in candidates[1:]):
+            continue
+        out[index] = place_
+        stacks[index] = best
+    return out, stacks
+
+
+def _in_lines(cell: Cell, words_: Sequence[Word]) -> list[Cell] | None:
+    """A table Cell cut at the page's line breaks — spec 0032, step 2: the
+    Cell's letters matched to its words' in order, and the text cut where
+    the matched letters go from one printed line to the next, each part
+    placed on its line's words (`linebreaks._piece`). By letters, not
+    words, since the parser may glue two lines with no space: c0052's
+    `INITIALCorinne`. Where it glued them, a cut falls before a bracket, a
+    quote or a currency sign (`OPENS`), else after the last matched
+    letter. None where the words stand on one printed line, half the
+    letters do not match, or a line starts outside the first line's width
+    — a run that wrapped into another column."""
+    from .linebreaks import MATCHED, _piece, _printed_lines
+    rows = _printed_lines(words_)
+    if len(rows) < 2:
+        return None
+    first = rows[0]
+    left, right = min(w.box.left for w in first), max(w.box.right for w in first)
+    tall = max(w.box.bottom - w.box.top for w in first)
+    if any(not left - tall <= row[0].box.left <= right for row in rows[1:]):
+        return None
+    text = cell.text
+    mine: list[str] = []
+    at: list[int] = []
+    for position, character in enumerate(text):
+        for letter in fold(character):
+            mine.append(letter)
+            at.append(position)
+    theirs: list[str] = []
+    row_of: list[int] = []
+    for number, row in enumerate(rows):
+        for word in row:
+            theirs += list(word.text)
+            row_of += [number] * len(word.text)
+    matched: list[int | None] = [None] * len(mine)
+    for a, b, size in SequenceMatcher(None, mine, theirs, autojunk=False).get_matching_blocks():
+        for k in range(size):
+            matched[a + k] = row_of[b + k]
+    if not mine or sum(r is not None for r in matched) < MATCHED * len(mine):
+        return None
+    filled: list[int] = []
+    for r in matched:
+        filled.append(r if r is not None else (filled[-1] if filled else
+                                               next(m for m in matched if m is not None)))
+    starts = [0] + [k for k in range(1, len(filled)) if filled[k] != filled[k - 1]]
+    if len(starts) < 2:
+        return None
+    cuts = [0]
+    for k in starts[1:]:
+        between = text[at[k - 1] + 1:at[k]]
+        split = next((j for j, c in enumerate(between) if c.isspace()), None)
+        if split is None:
+            split = next((j for j, c in enumerate(between)
+                          if unicodedata.category(c) in OPENS), len(between))
+        cuts.append(at[k - 1] + 1 + split)
+    cuts.append(len(text))
+    pieces = []
+    for start, end, k in zip(cuts, cuts[1:], starts):
+        while start < end and text[start].isspace():
+            start += 1
+        while end > start and text[end - 1].isspace():
+            end -= 1
+        if start == end:
+            return None
+        pieces.append(_piece(cell, start, end, rows[filled[k]]))
+    return pieces
 
 
 def _inside(box: BBox, found: Sequence[Word]) -> list[Word]:
@@ -1207,9 +1367,10 @@ def _without_second(cell: Cell) -> None:
 def locate(image: ImageArray, document: Document, *, parts: bool = False) -> tuple[int, int]:
     """Set `Cell.bbox` on every Cell that can be placed — and None on every
     one that cannot, so a later round keeps no stale box. Returns (placed,
-    cells). `image` is `Rectified.plain`. `parts` looks for a Cell no run
-    matched line by line (`_from_parts`): a page the parser read, spec
-    0031, step 3."""
+    cells). `image` is `Rectified.plain`. `parts`, on a page the parser
+    read, finds a table Cell as a stack of lines (`_from_stack`) and cuts
+    one placed on two printed lines or more into them (`_in_lines`) —
+    spec 0032."""
     # A mark — a badge, a stamp, a signature — is a figure whose text is
     # printed type: spec 0019, C1, `certificate_0021`'s seal.
     zones = [z for z in document.zones
@@ -1279,15 +1440,31 @@ def locate(image: ImageArray, document: Document, *, parts: bool = False) -> tup
         for fallback in (_from_grid, _from_pairs, _from_ink, _from_marks):
             boxes = fallback(image, zone, boxes)
         boxes = _from_lines(zone, list(found) + more, boxes)
+        stacks: dict[int, list[int]] = {}
         if parts:
-            boxes = _from_parts(zone, words_, boxes)
-        for (cell, _), box, run in zip(cells_of(zone), boxes, runs):
+            boxes, stacks = _from_stack(zone, words_, boxes, runs)
+        cells = cells_of(zone)
+        for index, ((cell, _), box, run) in enumerate(zip(cells, boxes, runs)):
             cell.bbox = box
             placed += box is not None
             total += bool(cell.text.strip())
             if box is not None and id(cell) not in built:
-                _second(cell, words_[run[0]:run[1] + 1] if run is not None
+                _second(cell, [words_[i] for i in stacks[index]] if index in stacks
+                        else words_[run[0]:run[1] + 1] if run is not None
                         else _inside(box, words_))
+        # Spec 0032, step 2: a table Cell placed on two printed lines or
+        # more, by a stack or by one run that wraps, is cut into its lines.
+        body = len(_body_of(zone))
+        for index, ((cell, _), box, run) in enumerate(zip(cells, boxes, runs)):
+            if (not parts or zone.kind is not Kind.TABLE or box is None or cell.below
+                    or id(cell) in built or index >= body):
+                continue
+            mine = ([words_[i] for i in stacks[index]] if index in stacks
+                    else words_[run[0]:run[1] + 1] if run is not None else [])
+            pieces = _in_lines(cell, mine) if mine else None
+            if pieces:
+                cell.readings, cell.bbox, cell.below = (pieces[0].readings, pieces[0].bbox,
+                                                        pieces[1:])
     located = [cell.bbox for zone in document.zones for cell, _ in cells_of(zone)
                if cell.bbox is not None]
     ink = content_ink(image) > 0

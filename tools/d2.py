@@ -24,6 +24,10 @@ layout `tools/measure_run.py` reads) with the regions beside it.
 - `--sheets` shoots each render at the source's width and writes
   `sheet.png`: the source beside the render, or, with `--previous`, the
   source, the previous render and this one, for the moved pages only.
+- `--timeout <seconds>` (default `TIMEOUT`) is the most one page may
+  take: a page that runs past it is stopped, named, and left with no
+  render, and the run goes on and fails at its end. Each page is printed
+  as it finishes, so a slow one shows while the run goes.
 
 Dev pages only: a panel page is refused (spec 0023's and 0024's rules).
 """
@@ -33,10 +37,12 @@ from __future__ import annotations
 import argparse
 import json
 import shutil
+import signal
 import sys
 import time
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
+from types import FrameType
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
@@ -48,6 +54,17 @@ from doc_to_html.render import render  # noqa: E402
 REPO = Path(__file__).resolve().parent.parent
 CACHE = REPO / "debug" / "parsed"
 ARM = MODEL.replace(":", "_")
+
+TIMEOUT = 600
+"""The most seconds one page may take to draw. The slowest of the 231 dev
+pages took 184 (c0072, 2026-11-30, seven at once); spec 0032's first
+stack search, branching on every line of c0072's long cells, ran 15 hours
+on it and held the whole run with no word."""
+
+
+class TimedOut(BaseException):
+    """A page ran past its time. A `BaseException`, so no `except
+    Exception` in the pipeline swallows it."""
 
 
 def sheet(pictures: list[Path], out: Path) -> float:
@@ -69,6 +86,26 @@ def regions_path(name: str, run: str | None) -> Path:
     if run is None:
         return CACHE / f"{name}.regions.json"
     return REPO / "debug" / "runs" / run / "dump" / ARM / name / "00_regions.json"
+
+
+def bounded(name: str, source: Path, out: Path,
+            limit: int) -> tuple[str, int | None, float]:
+    """`draw`, stopped after `limit` seconds: its zones None where it ran
+    out. By the alarm signal, in the process that draws: it lands between
+    two Python steps, so a single long call into C is finished first."""
+    def stop(signum: int, frame: FrameType | None) -> None:
+        raise TimedOut
+
+    (out / "document.html").unlink(missing_ok=True)
+    previous = signal.signal(signal.SIGALRM, stop)
+    signal.alarm(limit)
+    try:
+        return draw(name, source, out)
+    except TimedOut:
+        return name, None, float(limit)
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
 
 
 def draw(name: str, source: Path, out: Path) -> tuple[str, int, float]:
@@ -103,6 +140,8 @@ def main() -> int:
                         help="read each page's grids as tables with the reader first")
     parser.add_argument("--sheets", action="store_true", help="shoot each render, with a sheet")
     parser.add_argument("--jobs", type=int, default=1, help="pages drawn at once")
+    parser.add_argument("--timeout", type=int, default=TIMEOUT,
+                        help=f"the most seconds one page may take (default {TIMEOUT})")
     args = parser.parse_args()
 
     wanted = names("dev") if args.pages == "dev" else [n for n in args.pages.split(",") if n]
@@ -148,17 +187,28 @@ def main() -> int:
             print(f"{name}: {len(grids)} grids read, "
                   f"{sum(g['seconds'] for g in grids):.1f} s, "
                   f"{sum('<table' in g['content'] for g in grids)} as tables")
-    jobs = [(n, regions_path(n, args.regions), dump / n) for n in wanted]
+    jobs = [(n, regions_path(n, args.regions), dump / n, args.timeout) for n in wanted]
+    finished: dict[str, tuple[int | None, float]] = {}
+
+    def done(name: str, zones: int | None, seconds: float) -> None:
+        finished[name] = (zones, seconds)
+        state = f"TIMED OUT after {seconds:.0f} s" if zones is None else f"{seconds:.1f} s"
+        print(f"[{len(finished)}/{len(jobs)}] {name}: {state}", flush=True)
+
     if args.jobs > 1:
         with ProcessPoolExecutor(args.jobs) as pool:
-            drawn = list(pool.map(draw, *zip(*jobs)))
+            for future in as_completed([pool.submit(bounded, *job) for job in jobs]):
+                done(*future.result())
     else:
-        drawn = [draw(*job) for job in jobs]
+        for job in jobs:
+            done(*bounded(*job))
+    timed_out = [n for n in wanted if finished[n][0] is None]
+    drawn = [(n, *finished[n]) for n in wanted if n not in timed_out]
 
-    moved = list(wanted)
+    moved = [n for n in wanted if n not in timed_out]
     if args.previous:
         before = REPO / "debug" / "runs" / args.previous / "dump" / ARM
-        moved = [n for n in wanted if not (before / n / "document.html").exists()
+        moved = [n for n in moved if not (before / n / "document.html").exists()
                  or (before / n / "document.html").read_bytes()
                  != (dump / n / "document.html").read_bytes()]
     for name, zones, seconds in drawn:
@@ -185,6 +235,10 @@ def main() -> int:
     if args.previous:
         print(f"{len(moved)} of {len(wanted)} pages moved against {args.previous}"
               + (f": {', '.join(moved)}" if moved else ""))
+    if timed_out:
+        print(f"{len(timed_out)} of {len(wanted)} pages TIMED OUT after {args.timeout} s,"
+              f" no render: {', '.join(timed_out)}")
+        return 1
     return 0
 
 

@@ -616,7 +616,9 @@ def _two_sizes(ink: ImageArray, text: str,
     else:
         taken = min(range(1, len(words)), key=lambda w: abs(sum(letters[w:]) - count))
         cut, small_text, rest = words[taken][0], text[:words[taken][0]], before
-    if not any(letter in TALL for letter in small_text):
+    if not any(letter in TALL for letter in small_text) or len(rest) < 2:
+        # A part read off one glyph is no size: c0065's `DESMOND R.`, its
+        # `R` counted with the name, left the full stop, drawn at 0.25.
         return None
     if not (_counts_as(count, text[:cut] if after else text[cut:])
             and _counts_as(len(rest), small_text)):
