@@ -1,6 +1,6 @@
 # Tables as the page sets them: every cell placed, every row at its height
 
-**Status: started 2026-11-29.** Alessandro, after spec 0030 shipped:
+**Status: shipped 2026-11-30.** Alessandro, after spec 0030 shipped:
 "write spec 0031 for the tables issues reported and implement general
 solutions for them right away focusing on clean general solution for
 Tables whose cells the parser didn't place". Branch `layout`, arm D2,
@@ -180,3 +180,5 @@ c0065 mixed).
 - a table drawn wider than printed (c0360's `Precio hora nocturna`);
 - `locate` giving two cells of one text each other's box (c0166's
   `12.99`), which a column's measure survives but a cell's looks do not.
+
+**Shipped — Alessandro, 2026-11-30: "ok ship it".**
