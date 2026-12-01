@@ -318,6 +318,15 @@ class Cell:
     drop cap: spec 0019, C4; set by `dropcap.read`. None for every line
     that flows with its paragraph."""
 
+    tabs: tuple[tuple[int, float], ...] | None = None
+    """Where the entry's one printed line steps across a gap to a column —
+    spec 0034: each part's first character after the first, in the Cell's
+    text, and where the page starts that part, its left edge as a share of
+    the page's width. probe_email's `From Sofia Lindqvist` is `((5,
+    0.107),)`, the name in the column `To` and `Cc` set their names in.
+    Set by `locate` on a parsed page; None for a line set in one run of
+    words, which is most lines. Display only: the text stays whole."""
+
     @property
     def text(self) -> str:
         """The accepted reading. Corrections are applied by the renderer, not here."""
@@ -985,7 +994,8 @@ def _without_unset_spans(data: Any) -> None:
     a Pair, `label`, `value` and `marks`."""
     if isinstance(data, dict):
         if "readings" in data and "state" in data:
-            for name in ("span", "display"):
+            # `Cell.tabs` likewise, spec 0034.
+            for name in ("span", "display", "tabs"):
                 if data.get(name) is None:
                     data.pop(name, None)
             if not data.get("below"):
@@ -1079,6 +1089,8 @@ def _cell(data: dict[str, Any]) -> Cell:
         else (int(data["span"][0]), int(data["span"][1])),
         below=[_cell(line) for line in data.get("below", [])],
         display=data.get("display"),
+        tabs=None if data.get("tabs") is None
+        else tuple((int(at), float(x)) for at, x in data["tabs"]),
     )
 
 

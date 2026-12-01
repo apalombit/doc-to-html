@@ -5216,8 +5216,8 @@ def _block(block: Block, document: Document, spacing: str = "",
     looked = _common_look(block.lines, house=_house(
         document, muted=block.kind == "attribution"))
     leading = _leading(block, document)
-    style = _styled(";".join(part for part in (looked, spacing,
-                                                _indent(block, _page(document)), leading)
+    indent = _hanging(block, _page(document)) or _indent(block, _page(document))
+    style = _styled(";".join(part for part in (looked, spacing, indent, leading)
                              if part))
     if block.kind == "quote":
         return f"<blockquote{style}>{_lines(block, document, lane)}</blockquote>"
@@ -5226,7 +5226,7 @@ def _block(block: Block, document: Document, spacing: str = "",
     cap = _cap(block, document)
     if cap:
         style = _styled(";".join(part for part in (
-            looked, spacing, _indent(block, _page(document)), cap, leading) if part))
+            looked, spacing, indent, cap, leading) if part))
         return f'<p class="cap"{style}>{_lines(block, document, lane)}</p>'
     if block.kind in KEEPS_ITS_LINES:
         house = _house(document)
@@ -5437,7 +5437,9 @@ def _line_markup(block: Block, document: Document, lane: _Lane | None = None,
     **Given its lane, a line the page breaks stays broken** — spec 0012, G6,
     `_broken` — and a line it sets flush right on its own is drawn so.
     """
-    rendered = [_cell(line, document) for line in block.lines]
+    hanging = bool(_hanging(block, _page(document)))
+    rendered = [_cell(line, document, hang=hanging and index == 0)
+                for index, line in enumerate(block.lines)]
     # Spec 0013 step 3c: a line set `TWO_SIZES` from its block's size is
     # not noise in the measure but a size of its own — `pricing_0017`'s
     # `£0` beside its `/ month`.
@@ -5524,7 +5526,7 @@ which a space join never produces — `</strong> <strong>` does not match.
 """
 
 
-def _cell(cell: Cell, document: Document, extra: str = "") -> str:
+def _cell(cell: Cell, document: Document, extra: str = "", hang: bool = False) -> str:
     """Render one value, applying any Correction anchored to its pixels.
 
     A Correction wins over every Engine reading; the readings it displaced stay
@@ -5553,7 +5555,83 @@ def _cell(cell: Cell, document: Document, extra: str = "") -> str:
             f'title="also read as: {html.escape(alt)}">'
             f"{_chip(cell, _runs(cell), document, extra)}</span>"
         )
+    if cell.tabs and cell.bbox is not None:
+        return _chip(cell, _tabbed(cell, document, hang), document, extra)
     return _chip(cell, _runs(cell), document, extra)
+
+
+def _tabbed(cell: Cell, document: Document, hang: bool = False) -> str:
+    """A line set in columns as the page sets it — spec 0034: each part
+    but the last as wide as from where the page starts it to where it
+    starts the next (`Cell.tabs`), so the next starts where the page starts
+    it; where a part is drawn longer than printed, the next follows it,
+    never over it. A part keeps its marks and its sizes.
+
+    A line alone is a row (`inline-flex`, the line's width): where the
+    parts are drawn wider than the line, the steps narrow, never the last
+    part, and the line does not wrap — c0029's `Name` and its value,
+    c0511's `9 min`.
+    A hanging number (`hang`, `_hanging`) stands inline before its text,
+    which wraps under the text, not under the number."""
+    assert cell.tabs is not None and cell.bbox is not None
+    page = _page(document)
+    starts = [0] + [at for at, _ in cell.tabs]
+    xs = [cell.bbox.left] + [x for _, x in cell.tabs]
+    sizes = cell.look.sizes if cell.look is not None and cell.look.sizes else ()
+    bounds = sorted(set(starts) | {at for at, _ in sizes})
+
+    def size_at(offset: int) -> float:
+        return next((size for at, size in reversed(sizes) if at <= offset), 1.0)
+
+    parts: list[list[str]] = [[] for _ in starts]
+    for bound, (size, segment) in zip(bounds, _cut(cell.runs, tuple(
+            (bound, size_at(bound)) for bound in bounds))):
+        if not segment:
+            continue
+        inner = _marked(segment)
+        if sizes:
+            inner = f'<span style="font-size:{_calc(size)}">{inner}</span>'
+        parts[max(k for k, start in enumerate(starts) if start <= bound)].append(inner)
+    out = []
+    for k, part in enumerate(parts):
+        inner = "".join(part)
+        step = _px((xs[k + 1] - xs[k]) * page.x) if k + 1 < len(parts) else ""
+        if hang and step:
+            # Its own first line is not indented: `text-indent` is
+            # inherited, and the hanging paragraph's would move the number
+            # out by its width again. Drawn longer than printed, it keeps
+            # a space before the next (`TAB_SPACE`).
+            inner = (f'<span style="display:inline-block;text-indent:0;box-sizing:border-box;'
+                     f'padding-right:{TAB_SPACE};min-width:{step}">{inner}</span>')
+        elif not hang:
+            inner = (f'<span style="flex:0 1 {step};box-sizing:border-box;'
+                     f'padding-right:{TAB_SPACE}">{inner}</span>' if step
+                     else f'<span style="flex:1 0 auto">{inner}</span>')
+        out.append(inner)
+    if hang:
+        return "".join(out)
+    return f'<span style="display:inline-flex;width:100%;text-indent:0">{"".join(out)}</span>'
+
+
+
+TAB_SPACE = ".3em"
+"""The least room between a part of a line set in columns and the next
+(`_tabbed`), about a word space: the part's box is at least as wide as the
+page's step, room included, so where it fits it ends where the page starts
+the next part."""
+
+
+def _hanging(block: Block, page: _Page) -> str:
+    """A paragraph whose first line steps across a gap to where its next
+    lines start, set with a hanging indent — spec 0034: c0281's `1.` before
+    `Main roof.`, the rest of the item under `Main roof.`; `locate._tabs`
+    marks such a first line only."""
+    first = block.lines[0] if block.lines else None
+    if (block.kind in KEEPS_ITS_LINES or len(block.lines) < 2 or first is None
+            or not first.tabs or first.bbox is None):
+        return ""
+    into = (first.tabs[0][1] - first.bbox.left) * page.x
+    return f"padding-left:{_px(into)};text-indent:-{_px(into)}"
 
 
 def _chip(cell: Cell, inner: str, document: Document, extra: str = "") -> str:

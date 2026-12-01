@@ -84,8 +84,18 @@ def restore(plain: np.ndarray, document: Document) -> list[list[Cell]]:
                 lines += parts or [cell]
                 if parts:
                     cuts.append(parts)
+                    _keep_tabs(cell, parts[0])
             block.lines = lines
     return cuts
+
+
+
+def _keep_tabs(cell: Cell, first: Cell) -> None:
+    """A cut line's columns, on its first printed line — spec 0034: c0281's
+    hanging `1.`, found on the item before it is cut into its lines."""
+    if cell.tabs and cell.text.startswith(first.text):
+        kept = tuple((at, x) for at, x in cell.tabs if at < len(first.text))
+        first.tabs = kept or None
 
 
 def apart(document: Document, cuts: Sequence[Sequence[Cell]]) -> int:

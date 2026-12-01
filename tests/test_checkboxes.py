@@ -136,3 +136,12 @@ class TestTheLineKeepsItsMarking:
         assert entry.text == "☐ Bold rest"
         assert [(run.text, run.kind) for run in entry.runs] == [
             ("☐ ", "text"), ("Bold", "strong"), (" rest", "text")]
+
+    def test_its_columns_move_with_its_text(self) -> None:
+        """Spec 0034: c0039's `1.` and `Hall booking…`, a box before them."""
+        grey, document, entry = line("open", "1. Hall")
+        entry.tabs = ((3, 0.5),)
+        checkboxes.restore(grey, document)
+        assert entry.text == "☐ 1. Hall"
+        assert entry.tabs == ((5, 0.5),)
+        assert entry.text[entry.tabs[0][0]:] == "Hall"

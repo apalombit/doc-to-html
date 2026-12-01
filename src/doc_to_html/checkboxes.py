@@ -127,6 +127,11 @@ def restore(plain: np.ndarray, document: Document) -> int:
                 cell.look = replace(cell.look, sizes=tuple(
                     (0 if at == 0 else at + len(prefix) - cut, size)
                     for at, size in cell.look.sizes))
+            if cell.tabs:
+                # Its columns likewise, spec 0034: c0039's `1.` and `Hall
+                # booking…`, a box printed before the number.
+                cell.tabs = tuple((at + len(prefix) - cut, x) for at, x in cell.tabs
+                                  if at > cut) or None
             restored += 1
     return restored
 

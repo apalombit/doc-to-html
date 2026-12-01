@@ -50,17 +50,19 @@ its own words in the overlays (`tools/locate_overlay.py`); spec 0011's step
 
 from __future__ import annotations
 
+import math
 import os
 import re
 import shutil
 import subprocess
 import tempfile
 import unicodedata
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from difflib import SequenceMatcher
 from pathlib import Path
-from typing import Iterator, Sequence
+from typing import Callable, Iterator, Sequence
 
 import numpy as np
 
@@ -1314,7 +1316,7 @@ def _in_lines(cell: Cell, words_: Sequence[Word]) -> list[Cell] | None:
     letter. None where the words stand on one printed line, half the
     letters do not match, or a line starts outside the first line's width
     — a run that wrapped into another column."""
-    from .linebreaks import MATCHED, _piece, _printed_lines
+    from .linebreaks import _piece, _printed_lines
     rows = _printed_lines(words_)
     if len(rows) < 2:
         return None
@@ -1323,7 +1325,25 @@ def _in_lines(cell: Cell, words_: Sequence[Word]) -> list[Cell] | None:
     tall = max(w.box.bottom - w.box.top for w in first)
     if any(not left - tall <= row[0].box.left <= right for row in rows[1:]):
         return None
-    text = cell.text
+    found = _cuts(cell.text, rows)
+    if found is None:
+        return None
+    return [_piece(cell, start, end, rows[group]) for start, end, group in found]
+
+
+def _cuts(text: str, groups: Sequence[Sequence[Word]], *, before: bool = False
+          ) -> list[tuple[int, int, int]] | None:
+    """A text cut where its letters, matched to the groups' words in order,
+    go from one group to the next — spec 0032 (`_in_lines`, a group a
+    printed line) and spec 0034 (`_tabs`, a group a column of the line):
+    each piece's start and end in the text, spaces trimmed, and its group.
+    Where the text glues two groups, a cut falls before a bracket, a quote
+    or a currency sign (`OPENS`), else after the last matched letter. With
+    `before`, text no word matched between two groups goes with the group
+    before (spec 0034): c0029's leader dots, `Name ..... Amelia Stirling`,
+    which tesseract does not read. None where half the letters do not
+    match, or the text is not cut."""
+    from .linebreaks import MATCHED
     mine: list[str] = []
     at: list[int] = []
     for position, character in enumerate(text):
@@ -1331,15 +1351,15 @@ def _in_lines(cell: Cell, words_: Sequence[Word]) -> list[Cell] | None:
             mine.append(letter)
             at.append(position)
     theirs: list[str] = []
-    row_of: list[int] = []
-    for number, row in enumerate(rows):
-        for word in row:
+    group_of: list[int] = []
+    for number, group in enumerate(groups):
+        for word in group:
             theirs += list(word.text)
-            row_of += [number] * len(word.text)
+            group_of += [number] * len(word.text)
     matched: list[int | None] = [None] * len(mine)
     for a, b, size in SequenceMatcher(None, mine, theirs, autojunk=False).get_matching_blocks():
         for k in range(size):
-            matched[a + k] = row_of[b + k]
+            matched[a + k] = group_of[b + k]
     if not mine or sum(r is not None for r in matched) < MATCHED * len(mine):
         return None
     filled: list[int] = []
@@ -1352,7 +1372,8 @@ def _in_lines(cell: Cell, words_: Sequence[Word]) -> list[Cell] | None:
     cuts = [0]
     for k in starts[1:]:
         between = text[at[k - 1] + 1:at[k]]
-        split = next((j for j, c in enumerate(between) if c.isspace()), None)
+        spaces = [j for j, c in enumerate(between) if c.isspace()]
+        split = (spaces[-1] if before else spaces[0]) if spaces else None
         if split is None:
             split = next((j for j, c in enumerate(between)
                           if unicodedata.category(c) in OPENS), len(between))
@@ -1366,8 +1387,178 @@ def _in_lines(cell: Cell, words_: Sequence[Word]) -> list[Cell] | None:
             end -= 1
         if start == end:
             return None
-        pieces.append(_piece(cell, start, end, rows[filled[k]]))
+        pieces.append((start, end, filled[k]))
     return pieces
+
+
+TAB_GAP = 1.0
+"""How wide a gap inside one printed line must be, in the line's letters,
+to be a step to a column — spec 0034. Measured 2026-12-01: a column's gap
+1.2 letters (c0336's `(b)` before `a passport page`) to 7.3 (probe_email's
+`To` before `Giulia Marchetti`), and a justified line's word space up to
+1.5 (c0281's `brick`). The two overlap, so a gap is a column's only where
+the column is shared (`TAB_ALIGN`)."""
+
+TAB_ALIGN = 0.6
+"""How near, in the line's letters, a part must start to another line's
+part, or to where the next line of its paragraph starts, to stand in the
+same column. Measured: the parts after c0336's `(a)` and `(b)` start
+within a pixel of one another."""
+
+TAB_SHARE = 0.25
+"""The share of a Zone's lines alone that step across a gap, two lines at
+least, that must start a part in one place for it to be a column (`_tabs`).
+c0409's contents, 44 lines: its titles and its page numbers are columns
+of 40 lines and more, and the ` - ` inside `Régions - Départements` meets
+a ` - ` of another line by chance."""
+
+
+TAB_SPACES = 2.0
+"""How many of the line's own word spaces a step to a column spans at
+least, besides `TAB_GAP` letters — spec 0034. In a monospaced face a word
+space is a whole letter: c0008's `Tax year 6 April`, whose `year` starts
+where `REVENUE` does in `THE REVENUE OFFICE`, the first words of both
+three letters long."""
+
+
+def _space(row: Sequence[Word]) -> float | None:
+    """A printed line's word space: its narrowest gap, where it has two
+    gaps or more."""
+    gaps = [other.box.left - one.box.right for one, other in zip(row, row[1:])]
+    return min(gaps) if len(gaps) > 1 else None
+
+
+def _blank(ink: np.ndarray) -> Callable[[Word, Word], bool]:
+    """Whether the page prints nothing between two words of a line in the
+    middle of its height — spec 0034. tesseract reads no `=`, `–`, `—` or
+    `*`, and a word after one stands a gap off: c0024's `total = 0`,
+    c0511's `Sibelius – Finlandia`. Leader dots sit on the baseline and a
+    rule is no content ink (`content_ink`), so a leader's or a field's gap
+    is blank."""
+    height, width = ink.shape[:2]
+
+    def blank(one: Word, other: Word) -> bool:
+        top = min(one.box.top, other.box.top) * height
+        bottom = max(one.box.bottom, other.box.bottom) * height
+        tall = bottom - top
+        y0, y1 = int(top + 0.3 * tall), int(math.ceil(top + 0.7 * tall))
+        x0, x1 = int(one.box.right * width) + 1, int(other.box.left * width) - 1
+        return x1 <= x0 or y1 <= y0 or not ink[y0:y1, x0:x1].any()
+    return blank
+
+
+def _gapped(row: Sequence[Word], space: float | None,
+            blank: Callable[[Word, Word], bool] | None = None
+            ) -> tuple[list[list[Word]], float] | None:
+    """One printed line's words, left to right, cut at each gap `TAB_GAP`
+    letters wide or wider and `TAB_SPACES` word spaces — the line's own
+    (`_space`), else `space`, its Zone's — that the page leaves blank
+    (`_blank`); and the line's letter width. None where no gap is so."""
+    letter = sum(w.box.right - w.box.left for w in row) / max(1, sum(len(w.text) for w in row))
+    own = _space(row)
+    least = max(TAB_GAP * letter, TAB_SPACES * (own if own is not None else space or 0.0))
+    groups = [[row[0]]]
+    for one, other in zip(row, row[1:]):
+        if other.box.left - one.box.right >= least and (blank is None or blank(one, other)):
+            groups.append([other])
+        else:
+            groups[-1].append(other)
+    return (groups, letter) if len(groups) > 1 else None
+
+
+def _tabs(zones: Sequence[tuple[Zone, dict[int, list[Word]]]],
+          blank: Callable[[Word, Word], bool] | None = None) -> None:
+    """Where the prose Zones' lines step across a gap to a column, as
+    `Cell.tabs` — spec 0034. The parser returns a line set in columns as
+    one run of text: c0308's `1.1 El contrato…`, the number in a column of
+    its own; probe_email's `From Sofia Lindqvist`, a label and its value;
+    c0409's `1.1 Pays du monde 10`, a contents line.
+
+    A gap `TAB_GAP` letters and `TAB_SPACES` word spaces wide or wider,
+    where the page prints nothing (`_gapped`, `_blank`), is a step to a
+    column where the column is shared (`TAB_ALIGN`):
+    - in a line alone — a paragraph of one line, or a line of a Block that
+      keeps its lines (`render.KEEPS_ITS_LINES`) — where lines alone of the
+      page start a part there, or, its last part, end one there (c0409's
+      page numbers, set flush right): `TAB_SHARE` of its Zone's such lines,
+      two at least. probe_email's `From` is a Zone apart from `To` and
+      `Cc`, and its name starts where theirs do;
+    - in a paragraph's first printed line, its first gap only, where the
+      paragraph's second printed line starts, right of where the first
+      starts: a hanging number, c0281's `1.` before `Main roof.`, the
+      item one Cell of four printed lines.
+    The lines of a paragraph are not compared with one another: a justified
+    line's wide spaces fall where they fall, and among many lines two meet."""
+    from .linebreaks import _printed_lines
+    from .render import KEEPS_ITS_LINES
+    alone: list[tuple[Cell, list[list[Word]], float, int]] = []
+    hanging: list[tuple[Cell, list[list[Word]], float, float]] = []
+    for number, (zone, words_of) in enumerate(zones):
+        spaces = [space for words in words_of.values() if words
+                  for space in [_space(_printed_lines(words)[0])] if space is not None]
+        typical = float(np.median(spaces)) if spaces else None
+        for block in zone.blocks:
+            keeps = len(block.lines) == 1 or block.kind in KEEPS_ITS_LINES
+            for index, cell in enumerate(block.lines):
+                words = words_of.get(id(cell))
+                if not words or cell.bbox is None or not (keeps or index == 0):
+                    continue
+                rows = _printed_lines(words)
+                gapped = _gapped(rows[0], typical, blank)
+                if gapped is None:
+                    continue
+                groups, letter = gapped
+                if keeps and len(rows) == 1:
+                    alone.append((cell, groups, letter, number))
+                elif len(rows) > 1:
+                    hanging.append((cell, [groups[0], [w for row in rows for w in row
+                                                       if w not in groups[0]]],
+                                    letter, rows[1][0].box.left))
+                elif len(block.lines) > 1 and block.lines[1].bbox is not None:
+                    hanging.append((cell, [groups[0], [w for g in groups[1:] for w in g]],
+                                    letter, block.lines[1].bbox.left))
+    starts = [(id(cell), group[0].box.left) for cell, groups, _, _ in alone
+              for group in groups[1:]]
+    ends = [(id(cell), groups[-1][-1].box.right) for cell, groups, _, _ in alone]
+    lines_in = Counter(number for _, _, _, number in alone)
+
+    def shared(cell: Cell, x: float, near: float, places: list[tuple[int, float]]) -> int:
+        return 1 + len({other for other, at in places if other != id(cell) and abs(x - at) <= near})
+
+    for cell, groups, letter, number in alone:
+        need = max(2, math.ceil(TAB_SHARE * lines_in[number]))
+        near = TAB_ALIGN * letter
+        kept = [groups[0]]
+        for k, group in enumerate(groups[1:], start=1):
+            # A step after the first is a column's only across a column's
+            # gap (`WORD_GAP`): c0409's ` - ` in the heading `9. Santé -
+            # Handicap` starts where the titles do, a space after `Santé`.
+            wide = k == 1 or (group[0].box.left - groups[k - 1][-1].box.right
+                              >= WORD_GAP * letter)
+            if wide and (shared(cell, group[0].box.left, near, starts) >= need
+                         or k == len(groups) - 1
+                         and shared(cell, group[-1].box.right, near, ends) >= need):
+                kept.append(group)
+            else:
+                kept[-1] = kept[-1] + group
+        _tabbed(cell, kept)
+    for cell, (first, rest), letter, under in hanging:
+        assert cell.bbox is not None
+        if abs(rest[0].box.left - under) <= TAB_ALIGN * letter and under - cell.bbox.left >= letter:
+            _tabbed(cell, [first, rest])
+
+
+def _tabbed(cell: Cell, kept: list[list[Word]]) -> None:
+    """Set a Cell's `tabs` where its text cuts at its columns' words, at a
+    space: tesseract reads c0409's `Environnement` as `E` and `nvironnement`,
+    and a word is never cut."""
+    if len(kept) < 2:
+        return
+    pieces = _cuts(cell.text, kept, before=True)
+    if (pieces is None or [group for _, _, group in pieces] != list(range(len(kept)))
+            or any(not cell.text[start - 1].isspace() for start, _, _ in pieces[1:])):
+        return
+    cell.tabs = tuple((start, kept[group][0].box.left) for start, _, group in pieces[1:])
 
 
 def _inside(box: BBox, found: Sequence[Word]) -> list[Word]:
@@ -1408,6 +1599,7 @@ def locate(image: ImageArray, document: Document, *, parts: bool = False) -> tup
             if id(cell) in built:
                 continue
             cell.bbox = None
+            cell.tabs = None
             _without_second(cell)
     document.unclaimed = []
     glyph = body_glyph(image, document.zones)
@@ -1459,6 +1651,7 @@ def locate(image: ImageArray, document: Document, *, parts: bool = False) -> tup
             lambda pair: display_words(image, pair[0], pair[1],
                                        languages=language(pair[0])), zip(zones, read)))
     placed = total = 0
+    prose: list[tuple[Zone, dict[int, list[Word]]]] = []
     for zone, found, more, chips in zip(zones, read, display, filled):
         words_ = list(found) + chips
         runs: list[tuple[int, int] | None] = [None] * len(cells_of(zone))
@@ -1491,6 +1684,15 @@ def locate(image: ImageArray, document: Document, *, parts: bool = False) -> tup
             if pieces:
                 cell.readings, cell.bbox, cell.below = (pieces[0].readings, pieces[0].bbox,
                                                         pieces[1:])
+        # Spec 0034: a prose line set in columns, where the page steps
+        # across a gap to one — measured across the page, below.
+        if parts and zone.kind is Kind.PROSE:
+            prose.append((zone, {
+                id(cell): ([words_[i] for i in stacks[index]] if index in stacks
+                           else words_[run[0]:run[1] + 1] if run is not None else [])
+                for index, ((cell, _), box, run) in enumerate(zip(cells, boxes, runs))
+                if box is not None}))
+    _tabs(prose, _blank(content_ink(image) > 0))
     located = [cell.bbox for zone in document.zones for cell, _ in cells_of(zone)
                if cell.bbox is not None]
     ink = content_ink(image) > 0
