@@ -116,6 +116,24 @@ def _digits(text: str) -> str:
     return "".join(c for c in text if c.isdigit())
 
 
+def _misread(printed: str, read: str) -> bool:
+    """Whether the digits of `read`, folded, agree with `printed`'s, a
+    character misread in place allowed — spec 0033. Small type reads a
+    digit as a letter, c0052's `A5 CITY` as `as city`, and a letter as a
+    digit, c0065's `TEST` as `ils1`: one character for another. A digit
+    dropped or added, `termination the` for c0312's `9. Termination.`, or
+    read as another digit, `£24.20` for `£22.40`, contradicts. For the
+    stack only (`_from_stack`), whose lines under one another already pin
+    the place; a run on one line keeps `place`'s exact digits."""
+    for tag, i1, i2, j1, j2 in SequenceMatcher(None, printed, read,
+                                               autojunk=False).get_opcodes():
+        ours, theirs = _digits(printed[i1:i2]), _digits(read[j1:j2])
+        if (tag == "delete" and ours or tag == "insert" and theirs
+                or tag == "replace" and ours and theirs):
+            return False
+    return True
+
+
 @dataclass(frozen=True)
 class Word:
     """One word tesseract found, folded, and where it sits on the page."""
@@ -1129,9 +1147,15 @@ def _from_stack(zone: Zone, found: Sequence[Word], boxes: list[BBox | None],
     then a run on each line straight under it (`STACK_GAP`), starting
     within the first line's width, no run stepping over a gap wider than
     `WORD_GAP` letters; the stack is matched as `place` matches
-    a whole Cell (`MIN_SIMILARITY`, the same digits). Looked for where no
-    run placed the Cell, or, in a table's body, its run is three letters
-    or more shorter than its text — only part of it. The Cell takes the stack's box where one
+    a whole Cell (`MIN_SIMILARITY`), a character misread in place allowed
+    in its digits (`_misread`, spec 0033). Looked for where no run placed
+    the Cell, or, in a table's body, its run is three letters or more
+    shorter than its text — only part of it — or no run placed it and
+    `_from_grid` boxed it from the ink where its row and column cross:
+    c0065's `3 DATE OF BIRTH 08/14/1987`, on its label line alone, the
+    row's height taken from a neighbour placed on its label alone. Words
+    outrank ink, and the grid's boxes stay as they were where no stack
+    is found. The Cell takes the stack's box where one
     place is best and better than its run by more than `TIE`; none where
     two places are as good. A word inside a box already placed is another
     Cell's. On the stack's first line it may open the stack, which is
@@ -1184,8 +1208,11 @@ def _from_stack(zone: Zone, found: Sequence[Word], boxes: list[BBox | None],
         run = runs[index]
         if box is None:
             current = 0.0
-        elif run is None or zone.kind is not Kind.TABLE or index >= body:
+        elif zone.kind is not Kind.TABLE or index >= body:
             continue
+        elif run is None:
+            # Boxed from ink by `_from_grid`: words outrank it — spec 0033.
+            current = 0.0
         else:
             joined = "".join(word.text for word in found[run[0]:run[1] + 1])
             if len(target) - len(joined) < 3:
@@ -1198,7 +1225,6 @@ def _from_stack(zone: Zone, found: Sequence[Word], boxes: list[BBox | None],
             return any(found[word].box.overlap_ratio(b) > 0.5 for b in taken)
 
         longest = int(len(target) * 1.5) + 3
-        digits = _digits(target)
         candidates: list[tuple[float, list[int]]] = []
 
         def opens(part: str) -> float:
@@ -1240,7 +1266,7 @@ def _from_stack(zone: Zone, found: Sequence[Word], boxes: list[BBox | None],
                 text = "".join(found[i].text for i in own)
                 if (not any(held(i) for i in under_first)
                         and len({found[i].line for i in own}) >= 2
-                        and _digits(text) == digits):
+                        and _misread(target, text)):
                     score = SequenceMatcher(None, target, text, autojunk=False).ratio()
                     if score >= MIN_SIMILARITY:
                         candidates.append((score, own))

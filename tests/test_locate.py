@@ -600,6 +600,56 @@ class TestACellFoundAsAStackOfLines:
         boxes, _ = locate._from_stack(zone, found, [None], [None])
         assert boxes == [at(10, 20, 146, 44)]
 
+    def test_a_digit_read_as_a_letter_is_misread(self) -> None:
+        """Spec 0033: c0052's `A5 CITY` over `Marrowfield`, its `5` read
+        as `s` in small type."""
+        zone = table((RowRole.DATA, ["A5 CITYMarrowfield"]))
+        found = [word("as", 10, 20, 1), word("city", 34, 20, 1),
+                 word("Marrowfield", 10, 34, 2)]
+        boxes, _ = locate._from_stack(zone, found, [None], [None])
+        assert boxes == [at(10, 20, 98, 44)]
+
+    def test_a_digit_read_as_another_rules_it_out(self) -> None:
+        zone = table((RowRole.DATA, ["A5 CITYMarrowfield"]))
+        found = [word("A6", 10, 20, 1), word("city", 34, 20, 1),
+                 word("Marrowfield", 10, 34, 2)]
+        assert locate._from_stack(zone, found, [None], [None])[0] == [None]
+
+    def test_a_cell_the_grid_boxed_from_ink_is_found_as_a_stack(self) -> None:
+        """Spec 0033: c0065's `3 DATE OF BIRTH 08/14/1987`, boxed on its
+        label line alone from the ink where its row and column cross."""
+        zone = table((RowRole.DATA, ["3 DATE OF BIRTH 08/14/1987"]))
+        found = [word("3", 10, 20, 1), word("DATE", 18, 20, 1), word("OF", 58, 20, 1),
+                 word("BIRTH", 82, 20, 1), word("08141987", 10, 34, 2)]
+        boxes, _ = locate._from_stack(zone, found, [at(10, 20, 122, 30)], [None])
+        assert boxes == [at(10, 20, 122, 44)]
+
+
+class TestDigitsMisread:
+    """Spec 0033: a stack's digits agree with the Cell's, a character
+    misread in place allowed."""
+
+    def test_the_same_digits(self) -> None:
+        assert locate._misread("a7dateofbirth03191988", "a7dateofbirth03191988")
+
+    def test_a_digit_read_as_a_letter(self) -> None:
+        assert locate._misread("a7dateofbirth03191988", "atdateofbirth03191988")
+        assert locate._misread("a5citymarrowfield", "ascitymarrowfield")
+
+    def test_a_letter_read_as_a_digit(self) -> None:
+        """c0065's `TEST` read as `ils1`."""
+        assert locate._misread("5testdate10242026", "5ils1date10242026")
+
+    def test_a_digit_read_as_another(self) -> None:
+        assert not locate._misread("2240", "2420")
+
+    def test_a_digit_dropped(self) -> None:
+        """c0312's `9. Termination.` is not `termination the`."""
+        assert not locate._misread("9termination", "terminationthe")
+
+    def test_a_digit_added(self) -> None:
+        assert not locate._misread("termination", "9termination")
+
 
 class TestACellCutAtItsPrintedLines:
     """Spec 0032, step 2: a table cell placed on two printed lines is cut
