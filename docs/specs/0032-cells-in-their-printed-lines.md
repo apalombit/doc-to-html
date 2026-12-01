@@ -1,6 +1,6 @@
 # A cell in the lines the page prints it in
 
-**Status: started 2026-11-30.** Alessandro, after spec 0031 shipped, on
+**Status: shipped 2026-12-01.** Alessandro, after spec 0031 shipped, on
 its next item, a label and its value the parser joins into one cell: "go
 for it, keep simple and general - test over random 10". Branch `layout`,
 arm D2, dev pages only. Baseline `T31-3`, spec 0031's last run.
@@ -158,3 +158,5 @@ the page prints neither. c0328 as `T31-3`.
 - A cut line wrapping again in a column drawn narrower than printed
   (c0227).
 - c0522's indent.
+
+**Shipped — Alessandro, 2026-12-01: "Go on".**
