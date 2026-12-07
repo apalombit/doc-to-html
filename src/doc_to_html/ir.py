@@ -934,6 +934,10 @@ class Document:
     furniture: list[Furniture] = field(default_factory=list)
     """Everything the page draws that is not type — spec 0012, G3. Empty
     means nobody read it, and the page draws only what it drew before."""
+    paper: Furniture | None = None
+    """The paper a parsed page is printed on, where it lies on a desk of
+    another colour — spec 0035, step 2, `furniture.paper`: a fill the
+    shape layer draws, and no Zone's. None where the page is its paper."""
 
     def bands(self) -> list[list[Zone]]:
         """Zones grouped into Bands and ordered for rendering."""
@@ -976,6 +980,9 @@ class Document:
         for region in data["regions"]:
             if not region.get("banded"):
                 region.pop("banded", None)
+        # `Document.paper` likewise (spec 0035).
+        if data.get("paper") is None:
+            data.pop("paper", None)
         _without_unset_spans(data)
         return data
 
@@ -1210,6 +1217,7 @@ def _decode_document(data: dict[str, Any]) -> Document:
         ],
         separators=[float(y) for y in data.get("separators", [])],
         furniture=[_furniture(f) for f in data.get("furniture", [])],
+        paper=_furniture(data["paper"]) if data.get("paper") else None,
     )
 
 

@@ -26,7 +26,7 @@ from itertools import groupby
 from statistics import median
 from typing import Any, Callable, Sequence
 
-from . import furnish
+from . import furnish, shapes as shapes_module
 from .adapter import AMOUNT, ENGINE
 from .locate import cells_of
 from .looks import TWO_SIZES
@@ -156,9 +156,14 @@ def render(document: Document, *, title: str | None = None) -> str:
     display = _DISPLAY.set(_page(document).body if parsed and document.style is not None
                            and document.style.face not in FACE_CSS else None)
     slots = _SLOTS.set(frozenset(_shared(document)) if parsed else None)
+    drawn = shapes_module.layer(document)
+    layer = _LAYER.set(drawn)
+    marks = _MARKS.set(_marks(drawn, document))
+    grounds = _GROUNDS.set([])
     try:
         body = _body(document)
         framed = _page_frame(document)
+        under = _layer(document, drawn, _GROUNDS.get())
 
         heading = title or _infer_title(document) or "Document"
         return (
@@ -168,12 +173,17 @@ def render(document: Document, *, title: str | None = None) -> str:
             f"<title>{html.escape(heading)}</title>\n"
             f"<style>{STYLESHEET}</style>\n"
             f"{_style_css(document)}"
+            f"{f'<style>{SHAPES_CSS}</style>' if under else ''}"
             f"</head>\n<body{_height(document)}>\n"
-            f'<div class="doc"{framed}>\n{"".join(filter(None, body))}\n</div>\n'
+            f'<div class="doc"{framed}>\n{under}{"".join(filter(None, body))}\n</div>\n'
             f"{FIT_JS + HEIGHT_JS if parsed else ''}"
+            f"{SHAPES_JS if under else ''}"
             f"{_embedded_ir(document)}\n</body>\n</html>\n"
         )
     finally:
+        _GROUNDS.reset(grounds)
+        _MARKS.reset(marks)
+        _LAYER.reset(layer)
         _SANS.reset(face)
         _DISPLAY.reset(display)
         _SLOTS.reset(slots)
@@ -466,7 +476,307 @@ def _page_frame(document: Document) -> str:
                f"{_px((box.right - inside.right) * page.x - width)} "
                f"{_px((box.bottom - inside.bottom) * page.y - width)} "
                f"{_px((inside.left - box.left) * page.x - width)}")
-    return f' style="{_line(frame, page, None)};{padding}"'
+    border = _transparent(frame, page) if _layer_draws(frame) else _line(frame, page, None)
+    return f' style="{border};{padding}"'
+
+
+_LAYER: ContextVar[list[shapes_module.Shape]] = ContextVar("_LAYER", default=[])
+"""On a page the parser read, the shapes drawn as a layer under its text
+(`shapes.layer`, spec 0035, step 1); empty on any other — set by
+`render`."""
+
+_MARKS: ContextVar[dict[object, str]] = ContextVar("_MARKS", default={})
+"""Each line a shape of the layer is placed by, and the shapes it places:
+a Cell by `id`, a Zone's Title by `("title", index)`, each to the tokens
+`_cell` and `_section` mark it with (`data-s`, `_anchored`) — the shape's number for
+a line it holds, `a` and `b` before it for its line above and below."""
+
+_GROUNDS: ContextVar[list[tuple[str, str]]] = ContextVar("_GROUNDS", default=[])
+"""The fills a parsed page's grouping still paints, because no record of
+the layer draws them — a Zone's, a shared frame's, a lane's, a Title
+bar's (`style.chrome`'s) — each with the token of the element that holds
+it and its paint: drawn in the layer on that element's box (`_grounded`),
+so no fill painted in the text's flow covers a shape of the layer."""
+
+EDGE_PX = 2.0
+"""How near, in source pixels, a shape stands to the page's edge to run to
+the render's edge (`SHAPES_JS`)."""
+
+
+def _marks(drawn: list[shapes_module.Shape], document: Document) -> dict[object, str]:
+    """Each line a shape is placed by, to the attributes `_anchored` marks
+    it with: the shapes' tokens (`data-s`), the line's middle on the page,
+    in source pixels (`data-m`), and, for a line a fill holds with no ink
+    of its own measured, an ink readable on the innermost fill holding it
+    (`_readable_on`): the fill replaces its Zone's as the line's ground.
+    A measured ink is the page's, printed on that fill, and is kept: c0187's
+    white `$3,893.88` on its violet bar. A line its row's or its Zone's
+    own fill lies under, nearer than the shape's, keeps their ink: c0571's
+    `GO BLAZE` on its yellow button inside the navy card, and c0374's
+    yellow strip of a row under its navy band, were set light."""
+    page = _page(document)
+    house = document.style.ink if document.style is not None else None
+    zone_of = {id(cell): zone for zone in document.zones for cell in shapes_module._cells(zone)}
+    row_fill = {id(cell): fill for zone in document.zones for row in zone.rows
+                if (fill := row.fill or (zone.header_fill if row.role is RowRole.HEADER
+                                         else None)) is not None
+                for cell in row.cells}
+    out: dict[object, list[str]] = {}
+    middle: dict[object, float] = {}
+    ground: dict[object, tuple[tuple[int, int, int], tuple[int, int, int] | None] | None] = {}
+    for number, shape in enumerate(drawn):  # outermost first: the last fill is innermost
+        for prefix, lines in (("", shape.held), ("a", (shape.above,)), ("b", (shape.below,))):
+            for line in lines:
+                if line is None:
+                    continue
+                key: object = id(line.cell) if line.cell is not None else ("title", line.title)
+                out.setdefault(key, []).append(f"{prefix}{number}")
+                middle[key] = (line.box.top + line.box.bottom) / 2 * page.y
+                if prefix == "" and shape.item.kind == "fill" and shape.item.style != "hatched":
+                    own = (line.cell.look.color if line.cell is not None
+                           and line.cell.look is not None else None)
+                    zone = (document.zones[line.title] if line.title is not None
+                            else zone_of.get(id(line.cell)))
+                    if line.title is not None:
+                        own = document.zones[line.title].title_color
+                    nearer = row_fill.get(id(line.cell))
+                    if (nearer is None and zone is not None and zone.bbox is not None
+                            and shapes_module._area(zone.bbox)
+                            < shapes_module._area(shape.item.bbox)):
+                        nearer = zone.fill
+                    if (nearer is not None
+                            and shapes_module._apart(nearer, shape.item.color) > COLOUR_APART):
+                        ground[key] = None  # its row's or Zone's own fill, nearer
+                    else:
+                        ground[key] = (shape.item.color, own)
+    marked = {}
+    for key, tokens in out.items():
+        attrs = f'data-s="{" ".join(tokens)}" data-m="{middle[key]:.1f}"'
+        under = ground.get(key)
+        if under is not None and under[1] is None:
+            # A line's own ink is the page's, printed on this fill: kept.
+            readable = _readable_on(under[0], house)
+            if readable is not None:
+                attrs += f' style="color:{_rgb(readable)}"'
+        marked[key] = attrs
+    return marked
+
+
+def _anchored(key: object, markup: str) -> str:
+    """`markup` in a span the layer finds it by, where a shape is placed
+    by this line (`_MARKS`)."""
+    marked = _MARKS.get().get(key)
+    return f'<span {marked}>{markup}</span>' if marked else markup
+
+
+def _grounded(paint: str) -> str:
+    """A fill no record of the layer draws, drawn in the layer on the box
+    of the element this marks (`_GROUNDS`): the attribute that marks it."""
+    grounds = _GROUNDS.get()
+    token = f"g{len(grounds)}"
+    grounds.append((token, paint))
+    return f' data-g="{token}"'
+
+
+def _layer(document: Document, drawn: list[shapes_module.Shape],
+           grounds: Sequence[tuple[str, str]] = ()) -> str:
+    """The shapes as a layer under the text, outermost first, each with the
+    page's box and the boxes of the lines it is placed by, in source
+    pixels, for `SHAPES_JS` to place once the text is laid out. '' where
+    the page draws none."""
+    if not drawn and not grounds:
+        return ""
+    page = _page(document)
+    paper = document.source.paper
+    ox = paper.left * document.source.width if paper is not None else 0.0
+    oy = paper.top * document.source.height if paper is not None else 0.0
+
+    def px(box: BBox) -> list[float]:
+        return [box.left * page.x, box.top * page.y, box.right * page.x, box.bottom * page.y]
+
+    def numbers(values: list[float]) -> str:
+        return " ".join(f"{value:.1f}" for value in values)
+
+    ground = document.style.page_bg if document.style is not None else (255, 255, 255)
+    parts = []
+    for number, shape in enumerate(drawn):
+        item = shape.item
+        box = px(item.bbox)
+        attrs = [f'data-k="{number}"', f'data-box="{numbers(box)}"']
+        if shape.held:
+            attrs.append(f'data-ink="{numbers(px(_union([line.box for line in shape.held])))}"')
+        edges = "".join(side for side, near in (
+            ("l", box[0]), ("t", box[1]), ("r", page.x - box[2]), ("b", page.y - box[3]))
+            if near <= EDGE_PX)
+        if edges:
+            attrs.append(f'data-edge="{edges}"')
+        if item.kind == "frame":
+            attrs.append("data-frame")
+            paint = _line(item, page, None)
+        elif item.style == "hatched":
+            paint = _hatching(item, page)
+        else:
+            paint = f"background:{_rgb(item.color)}"
+            if item.disc:
+                paint += ";border-radius:50%"
+                if item.ring is not None and item.second is not None:
+                    gap, width = item.ring[0] * page.x, (item.ring[0] + item.ring[1]) * page.x
+                    paint += (f";box-shadow:0 0 0 {_px(gap)} {_rgb(ground)},"
+                              f"0 0 0 {_px(width)} {_rgb(item.second)}")
+        parts.append(f'<div {" ".join(attrs)} style="{paint}"></div>')
+    parts += [f'<div data-k="{token}" data-on="{token}" style="{paint}"></div>'
+              for token, paint in grounds]
+    origin = f' data-ox="{ox:.1f}" data-oy="{oy:.1f}"' + (" data-paper" if paper is not None else "")
+    return f'<div class="shapes" aria-hidden="true"{origin}>{"".join(parts)}</div>\n'
+
+
+SHAPES_CSS = (".doc { position:relative; z-index:0; }"
+              " .shapes { position:absolute; left:0; top:0; width:0; height:0; z-index:-1; }"
+              " .shapes > div { position:absolute; box-sizing:border-box; visibility:hidden; }")
+"""The layer under the text: `.doc` its stacking context, so a shape
+paints over the page's ground and under every line (spec 0035, step 1)."""
+
+SHAPES_JS = """<script>
+window.addEventListener('load', function () {
+  var layer = document.querySelector('.doc > .shapes');
+  if (!layer) return;
+  var doc = layer.parentElement, root = document.documentElement;
+  function nums(v) { return (v || '').split(' ').filter(Boolean).map(Number); }
+  function lines(selector) {
+    var out = [], found = document.querySelectorAll(selector),
+        dx = window.scrollX, dy = window.scrollY;
+    for (var i = 0; i < found.length; i++) {
+      var rects = Array.prototype.filter.call(found[i].getClientRects(),
+                                              function (r) { return r.width > 0 && r.height > 0; });
+      if (!rects.length) continue;
+      var first = rects[0], last = rects[rects.length - 1], l = Infinity, r = -Infinity;
+      rects.forEach(function (q) { l = Math.min(l, q.left); r = Math.max(r, q.right); });
+      out.push({mid: +found[i].getAttribute('data-m'), l: l + dx, r: r + dx,
+                top: [first.top + dy, first.bottom + dy], foot: [last.top + dy, last.bottom + dy]});
+    }
+    return out;
+  }
+  var d = doc.getBoundingClientRect(),
+      x0 = d.left + window.scrollX + doc.clientLeft, y0 = d.top + window.scrollY + doc.clientTop,
+      ox = +layer.getAttribute('data-ox') || 0, oy = +layer.getAttribute('data-oy') || 0,
+      edge = layer.hasAttribute('data-paper')
+        ? {l: x0, t: y0, r: x0 + doc.clientWidth, b: y0 + doc.clientHeight}
+        : {l: 0, t: 0, r: root.clientWidth,
+           b: Math.max(root.scrollHeight, document.body.scrollHeight)};
+  var all = Array.prototype.slice.call(layer.children), area = [];
+  for (var i = 0; i < all.length; i++) {
+    var s = all[i], k = s.getAttribute('data-k'), on = s.getAttribute('data-on');
+    if (on) {
+      var el = document.querySelector('[data-g="' + on + '"]');
+      if (!el) continue;
+      var g = el.getBoundingClientRect();
+      s.style.left = (g.left + window.scrollX - x0) + 'px';
+      s.style.top = (g.top + window.scrollY - y0) + 'px';
+      s.style.width = g.width + 'px'; s.style.height = g.height + 'px';
+      s.style.borderRadius = getComputedStyle(el).borderRadius;
+      s.style.visibility = 'visible';
+      area.push([g.width * g.height, i, s]);
+      continue;
+    }
+    var box = nums(s.getAttribute('data-box')),
+        l = ox + box[0], r = ox + box[2], t, b,
+        held = lines('[data-s~="' + k + '"]');
+    if (held.length) {
+      var ink = nums(s.getAttribute('data-ink')), up = held[0], down = held[0],
+          left = Infinity, right = -Infinity;
+      held.forEach(function (h) {
+        var high = h.top[0] - up.top[0], deep = h.foot[1] - down.foot[1];
+        if (high < -1 || (high <= 1 && h.mid < up.mid)) up = h;
+        if (deep > 1 || (deep >= -1 && h.mid > down.mid)) down = h;
+        left = Math.min(left, h.l); right = Math.max(right, h.r);
+      });
+      var half = (up.top[1] - up.top[0]) / 2, low = (down.foot[1] - down.foot[0]) / 2,
+          aside = Math.max(0, ink[0] - box[0]);
+      t = up.top[0] - Math.max(0, up.mid - half - box[1]);
+      b = down.foot[1] + Math.max(0, box[3] - down.mid - low);
+      l = left - aside;
+      r = Math.max(l + (box[2] - box[0]),
+                   right + Math.min(aside, Math.max(0, box[2] - ink[2])));
+      var over = lines('[data-s~="a' + k + '"]'), under = lines('[data-s~="b' + k + '"]');
+      if (over.length) t = Math.min(up.top[0], Math.max(t, over[0].foot[1]));
+      if (under.length) b = Math.max(down.foot[1], Math.min(b, under[0].top[0]));
+    } else {
+      var above = lines('[data-s~="a' + k + '"]'), below = lines('[data-s~="b' + k + '"]'),
+          tall = box[3] - box[1];
+      if (above.length) {
+        var a = above[0].foot;
+        t = (a[0] + a[1]) / 2 + (box[1] - above[0].mid); b = t + tall;
+        if (below.length) b = Math.max(t, Math.min(b, below[0].top[0]));
+      } else if (below.length) {
+        var w = below[0].top;
+        b = (w[0] + w[1]) / 2 - (below[0].mid - box[3]); t = b - tall;
+      } else { t = oy + box[1]; b = oy + box[3]; }
+    }
+    var at = s.getAttribute('data-edge') || '';
+    if (at.indexOf('l') >= 0) l = edge.l;
+    if (at.indexOf('r') >= 0) r = edge.r;
+    if (at.indexOf('t') >= 0) t = edge.t;
+    if (at.indexOf('b') >= 0) b = edge.b;
+    s.style.left = (l - x0) + 'px'; s.style.top = (t - y0) + 'px';
+    s.style.width = Math.max(0, r - l) + 'px'; s.style.height = Math.max(0, b - t) + 'px';
+    s.style.visibility = 'visible';
+    area.push([Math.max(0, r - l) * Math.max(0, b - t), i, s]);
+  }
+  area.sort(function (p, q) {
+    return p[2].hasAttribute('data-frame') - q[2].hasAttribute('data-frame')
+      || q[0] - p[0] || p[1] - q[1];
+  });
+  area.forEach(function (p) { layer.appendChild(p[2]); });
+});
+</script>
+"""
+"""Spec 0035, step 1: each shape of the layer placed from where the text
+was drawn, after `FIT_JS` and `HEIGHT_JS`. **Top and bottom from its
+first and last lines as drawn** — c0012's council line, drawn under the
+form's number its page sets beside it, is the band's last — and the
+page's distance from their middles to its edges, less half the drawn
+line, so the shape holds the
+line whole: a line's box on the page may be taller than its ink (c0219's
+`OBJECTIVE`, its box 33 px in a 28 px band), its middle is where it is
+printed. **It never covers a line it does not hold**: it stops at the
+nearest line outside it above and below, as drawn (c0112's header band,
+the account holder's line drawn closer under it than printed). **Left and right from its lines' drawn extent** and the page's
+distance from its edges to them, as wide as the page draws it at least:
+a column of text drawn a little right of where the page sets it (c0009's
+forms) takes its frames and fills with it. Past a line drawn further
+right than the page sets it, the shape keeps no more room than on its
+left: c0012's `ZONE C2`, set flush right in its card, took the page's
+70 px past it and its frame into the next card. A shape holding no line sits
+at the page's distance below its line above's middle, never past its
+line below; one at the page's edge runs to the render's edge (the
+paper's, on a photographed page). A fill no record draws (`_GROUNDS`) is
+drawn on its element's box. Then every fill is painted largest first,
+so the one inside another is over it, and every frame over the fills:
+probe_quiz's Instructions box, its grey fill and its frame one box, lost
+its frame under its fill."""
+
+
+def _layer_fill(box: BBox | None, colour: tuple[int, int, int] | None) -> bool:
+    """Whether the layer draws a fill in `colour` under `box`'s middle, so
+    nothing grouped round it paints it again."""
+    return (box is not None and colour is not None
+            and shapes_module.fill_under(_LAYER.get(), box, colour) is not None)
+
+
+def _layer_frame(box: BBox | None, document: Document) -> bool:
+    """Whether the layer draws a frame as `box`."""
+    return box is not None and shapes_module.frame_at(_LAYER.get(), box, document) is not None
+
+
+def _layer_draws(item: Furniture | None) -> bool:
+    return shapes_module.draws(_LAYER.get(), item)
+
+
+def _transparent(item: Furniture, page: _Page) -> str:
+    """A frame the layer draws, kept as the border's width alone: the
+    element's place is as before and nothing is painted twice."""
+    width = max(3 if item.style == "double" else 1, round(item.thickness * page.x))
+    return f"border:{width}px solid transparent"
 
 
 @dataclass
@@ -482,6 +792,9 @@ class _Row:
     style: list[str] = field(default_factory=list)
     box: BBox | None = None
     """The box a frame row is drawn round (`_framed`)."""
+    attrs: str = ""
+    """Attributes of its own: the mark of a fill drawn in the layer on its
+    box (`_grounded`)."""
 
     def markup(self, margin: float | None = None, slot: float | None = None) -> str:
         """The row, followed by `margin`: the page's distance from its
@@ -521,7 +834,7 @@ class _Row:
         elif _SLOTS.get() is not None:
             style.append("margin-bottom:0")
         attribute = f' style="{";".join(style)}"' if style else ""
-        return f'<div class="{self.cls}"{attribute}{data}>{self.inner}</div>'
+        return f'<div class="{self.cls}"{attribute}{data}{self.attrs}>{self.inner}</div>'
 
     def _draws(self) -> bool:
         """Whether the row draws something a taller box would stretch: a
@@ -1256,8 +1569,12 @@ def _gathered(rows: list[_Row], frame: BBox, chains: dict[int, list[BBox]],
         own = [zone for zone in zones if chains.get(id(zone), [None])[-1] == frame]
         style = []
         fill = _ground(own or zones)
+        marker = ""
         if fill is not None:
-            style.append(f"background:{_rgb(fill)}")
+            if _LAYER.get() and not _layer_fill(frame, fill):
+                marker = _grounded(f"background:{_rgb(fill)}")
+            elif not _layer_fill(frame, fill):
+                style.append(f"background:{_rgb(fill)}")
             ink = _readable_on(fill, document.style.ink if document.style else None)
             if ink is not None:
                 style.append(f"color:{_rgb(ink)}")
@@ -1276,7 +1593,10 @@ def _gathered(rows: list[_Row], frame: BBox, chains: dict[int, list[BBox]],
         style.append(f"padding:{_px(head)} {_px(side)} {_px(foot)}")
         drawn = anchors.frames.get(frame)
         if drawn is not None:
-            style.append(_line(drawn, page, None))
+            style.append(_transparent(drawn, page) if _layer_draws(drawn)
+                         else _line(drawn, page, None))
+        elif _layer_frame(frame, document):
+            style.append("border-color:transparent")
         rules = [r for r in anchors.between if _within(r.bbox, frame)
                  and not any(_within(r.bbox, box) for box in inner)]
         if _SLOTS.get() is not None:
@@ -1287,7 +1607,7 @@ def _gathered(rows: list[_Row], frame: BBox, chains: dict[int, list[BBox]],
             top = min([top] + [row.top for row in run if row.top is not None])
             bottom = max([bottom] + [row.bottom for row in run if row.bottom is not None])
         out.append(_Row("frame", "".join(_stack(run, page, rules, _span(zones))),
-                        zones, top, bottom, style, box=frame))
+                        zones, top, bottom, style, box=frame, attrs=marker))
     return out
 
 
@@ -1363,7 +1683,8 @@ def _filled(rows: list[_Row], document: Document, page: _Page,
         if _SLOTS.get() is not None:
             low = _reach_of(run)
             foot = max(0.0, bottom - low) if low is not None else 0.0
-        style = [f"background:{_rgb(item.color)}", f"padding:{_px(head)} 0 {_px(foot)}"]
+        style = ([] if _layer_draws(item) else [f"background:{_rgb(item.color)}"]) \
+            + [f"padding:{_px(head)} 0 {_px(foot)}"]
         ink = _readable_on(item.color, document.style.ink if document.style else None)
         if ink is not None:
             style.append(f"color:{_rgb(ink)}")
@@ -1639,11 +1960,17 @@ def _columns(region: Region, zones: list[Zone], document: Document,
             style += ";display:flex;flex-direction:column"
             stack[0].style.append("flex:1 0 auto")
         fills = {zone.fill for zone in lane}
+        marked, grounded = "", False
         if (lane and len(fills) == 1 and None not in fills
                 and not all(id(zone) in plain for zone in lane)):
+            grounded = True
             (fill,) = fills
             assert fill is not None
-            style += f";background:{_rgb(fill)}"
+            if not all(_layer_fill(zone.bbox, fill) for zone in lane):
+                if _LAYER.get():
+                    marked = _grounded(f"background:{_rgb(fill)}")
+                else:
+                    style += f";background:{_rgb(fill)}"
         box = painted[index]
         if box is not None and not _framed_whole(lane, stack):
             entries = [b for z in lane for b in furnish._entries(z)
@@ -1662,10 +1989,10 @@ def _columns(region: Region, zones: list[Zone], document: Document,
             # the row's height, where nothing paints the lane: c0486's,
             # down both columns; c0063's, down the charges alone, does not.
             foot = max((z.bbox.bottom for z in zones if z.bbox is not None), default=0.0)
-            if (box is None and "background" not in style and furnish.parsed(document)
+            if (box is None and not grounded and furnish.parsed(document)
                     and (foot - divider.bbox.bottom) * page.y <= page.body):
                 style += ";align-self:stretch"
-        parts.append(f'<div class="lane" style="{style}">'
+        parts.append(f'<div class="lane" style="{style}"{marked}>'
                      + "".join(_stack(stack, page, held[index], _span(lane)))
                      + "</div>")
     lasts = [last for stack in stacks if stack
@@ -2327,8 +2654,16 @@ def _inline_style(zone: Zone,
     `plain` leaves the fill to a frame drawn round the Zone — see `_framed`.
     """
     parts = []
+    marker = ""
     if zone.fill is not None and not plain:
-        parts.append(f"background:{_rgb(zone.fill)}")
+        # Spec 0035: a fill the layer draws under the Zone is not painted
+        # again, and one it does not is drawn in the layer on the Zone's
+        # box (`_grounded`); a line on another fill is inked for it
+        # (`_marks`).
+        if not _LAYER.get():
+            parts.append(f"background:{_rgb(zone.fill)}")
+        elif not _layer_fill(zone.bbox, zone.fill):
+            marker = _grounded(f"background:{_rgb(zone.fill)}")
         ink = _readable_on(zone.fill, document_ink)
         if ink is not None:
             parts.append(f"color:{_rgb(ink)}")
@@ -2341,7 +2676,17 @@ def _inline_style(zone: Zone,
         parts.append(f"font-family:{_own_face(zone.face)}")
     if extra:
         parts.append(extra)
-    return f' style="{";".join(parts)}"' if parts else ""
+    return (f' style="{";".join(parts)}"' if parts else "") + marker
+
+
+def _title_band(zone: Zone) -> BBox | None:
+    """Where a Zone's Title line lies on the page (`shapes.title_box`),
+    while a page is drawn (`_DRAWING`)."""
+    drawing = _DRAWING.get()
+    if drawing is None:
+        return None
+    page = _page(drawing[0])
+    return shapes_module.title_box(zone, furnish._entries(zone), page.body / page.y)
 
 
 TEXT_ALIGN = {"centre": "center", "right": "right", "justify": "justify"}
@@ -2355,8 +2700,12 @@ def _inline_title_style(zone: Zone, extra: str = "") -> str:
     Zone — spec 0011, step 1c — and the rules the page draws beside or
     under it — spec 0012, G3a."""
     rules = [extra] if extra else []
-    if zone.title_fill is not None:
-        rules.append(f"background:{_rgb(zone.title_fill)}")
+    marker = ""
+    if zone.title_fill is not None and not _layer_fill(_title_band(zone), zone.title_fill):
+        if _LAYER.get():
+            marker = _grounded(f"background:{_rgb(zone.title_fill)}")
+        else:
+            rules.append(f"background:{_rgb(zone.title_fill)}")
     if zone.title_size is not None:
         rules.append(f"font-size:{zone.title_size:.2f}em")
     if _display(zone.title_size) and zone.face in (None, "sans"):
@@ -2368,7 +2717,7 @@ def _inline_title_style(zone: Zone, extra: str = "") -> str:
     if zone.title_bold is False:
         # Spec 0019, C2: a Title the page prints regular.
         rules.append("font-weight:400")
-    return f' style="{";".join(rules)}"' if rules else ""
+    return (f' style="{";".join(rules)}"' if rules else "") + marker
 
 
 def _zone(zone: Zone, document: Document, *, plain: bool = False,
@@ -2416,6 +2765,10 @@ def _section(zone: Zone, body: str, document: Document, *, plain: bool,
         titled = ";".join(part for part in (titled, f"color:{_rgb(zone.title_color)}")
                           if part)
     bar = ' class="zone-title barred"' if zone.title_fill else ' class="zone-title"'
+    if (zone.boxed and not plain and "border:" not in own
+            and _layer_frame(zone.frame or zone.bbox, document)):
+        # Spec 0035: the layer draws the frame; the box keeps its place.
+        own = ";".join(part for part in (own, "border-color:transparent") if part)
     style_of = _inline_style(
         zone, document.style.ink if document.style else None,
         plain=plain, extra=";".join(part for part in (extra, own) if part))
@@ -2423,7 +2776,7 @@ def _section(zone: Zone, body: str, document: Document, *, plain: bool,
     # the Zone's grid, not a heading over it.
     labelled = (_title_as_label(zone) and zone.align not in TEXT_ALIGN
                 and _printed_lines(zone, document) is not None)
-    text = html.escape(zone.title or "")
+    text = _anchored(("title", _index(document, zone)), html.escape(zone.title or ""))
     if _SLOTS.get() is not None and zone.title_lines:
         # Spec 0030, step 3: held to the lines the page prints it in.
         text = f'<span data-lines="{zone.title_lines}">{text}</span>'
@@ -2519,7 +2872,7 @@ def _furnished(zone: Zone, document: Document, *,
         # Spec 0028: a box the page paints and draws no line round.
         own.append("border-color:transparent")
     if frame is not None and not plain:
-        own.append(_line(frame, page, None))
+        own.append(_transparent(frame, page) if _layer_draws(frame) else _line(frame, page, None))
         if not zone.boxed and entries is not None:
             width = max(1, round(frame.thickness * page.x))
             edge = frame.bbox
@@ -2557,7 +2910,7 @@ def _furnished(zone: Zone, document: Document, *,
     if rule is not None:
         titled.append(_line(rule, page, "bottom"))
     hatch = anchors.hatches.get(index)
-    if hatch is not None:
+    if hatch is not None and not _layer_draws(hatch):
         # A band across the top of the Zone's box, behind whatever the page
         # prints over it; the entries below it are pushed under it by the
         # Zone's own body — see `_below_hatch`.
@@ -2567,7 +2920,7 @@ def _furnished(zone: Zone, document: Document, *,
         own.append(f"background-size:100% {_px((hatch.bbox.bottom - holder.top) * page.y)};"
                    "background-repeat:no-repeat")
     band = anchors.bands.get(index)
-    if band is not None:
+    if band is not None and not _layer_fill(band.bbox, band.color):
         # Spec 0016, 3b: a solid fill across the Zone's top, drawn as a
         # hatch is; the entries below it are pushed under it.
         holder = zone.frame or box
@@ -3176,7 +3529,7 @@ def _table(zone: Zone, document: Document) -> str:
                                  ink=document.style.ink if document.style else None,
                                  shaded=zone.header_fill is not None)
                       if read else "")
-        if hatch is not None:
+        if hatch is not None and not _layer_draws(hatch):
             styled_row = _merged(styled_row, _hatching(hatch, page))
         if position in pitches:
             styled_row = _merged(styled_row, f"height:{_px(pitches[position])}")
@@ -5004,11 +5357,13 @@ def _on_disc(zone: Zone, disc: Furniture, document: Document) -> str:
              "justify-content:center", "border:0", "padding:0", "border-radius:50%",
              "letter-spacing:normal", "font-weight:400", "line-height:1.15",
              f"width:{_px((disc.bbox.right - disc.bbox.left) * page.x)}",
-             f"height:{_px((disc.bbox.bottom - disc.bbox.top) * page.y)}",
-             f"background:{_rgb(disc.color)}"]
+             f"height:{_px((disc.bbox.bottom - disc.bbox.top) * page.y)}"]
+    painted = not _layer_draws(disc)
+    if painted:
+        parts.append(f"background:{_rgb(disc.color)}")
     if inks:
         parts.append(f"color:{_rgb(Counter(inks).most_common(1)[0][0])}")
-    if disc.ring is not None and disc.second is not None:
+    if painted and disc.ring is not None and disc.second is not None:
         # The ring the page draws round it, clear of it.
         gap, width = disc.ring[0] * page.x, (disc.ring[0] + disc.ring[1]) * page.x
         ground = document.style.page_bg if document.style is not None else (255, 255, 255)
@@ -5527,6 +5882,12 @@ which a space join never produces — `</strong> <strong>` does not match.
 
 
 def _cell(cell: Cell, document: Document, extra: str = "", hang: bool = False) -> str:
+    """One value (`_drawn_cell`), marked where a shape of the layer is
+    placed by it (`_marked`)."""
+    return _anchored(id(cell), _drawn_cell(cell, document, extra, hang))
+
+
+def _drawn_cell(cell: Cell, document: Document, extra: str = "", hang: bool = False) -> str:
     """Render one value, applying any Correction anchored to its pixels.
 
     A Correction wins over every Engine reading; the readings it displaced stay
@@ -5646,8 +6007,8 @@ def _chip(cell: Cell, inner: str, document: Document, extra: str = "") -> str:
     across = ((box.left - chip.left) + (chip.right - box.right)) / 2 * page.x
     down = ((box.top - chip.top) + (chip.bottom - box.bottom)) / 2 * page.y
     corner = (look.radius or 0.0) * (chip.bottom - chip.top) * page.y
-    parts = [f"background:{_rgb(look.fill)}", f"padding:{_px(down)} {_px(across)}",
-             f"border-radius:{_px(corner)}"]
+    parts = ([] if _layer_fill(chip, look.fill) else [f"background:{_rgb(look.fill)}"]) \
+        + [f"padding:{_px(down)} {_px(across)}", f"border-radius:{_px(corner)}"]
     if look.color is not None:
         parts.append(f"color:{_rgb(look.color)}")
     if extra:

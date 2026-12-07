@@ -249,22 +249,34 @@ def measure(document: Document, rectified: Rectified,
     its frame, the rest `Zone.within`."""
     plain = rectified.plain if rectified.plain is not None else rectified.image
     document.page_px = rectified.source.width
-    document.furniture = furniture.find(plain, inverted=rectified.inverted, read=rectified.image)
+    # Spec 0035: every measure reads today's records, which it was set on;
+    # the page keeps the fills the finder finds for a parsed page
+    # (`furniture.find(parsed=True)`), once measured, so a shape drawn as
+    # the page draws it moves no line of type.
+    today = furniture.find(plain, inverted=rectified.inverted, read=rectified.image)
+    # Spec 0035, step 2: a paper on a desk is a fill, drawn by the layer,
+    # and neither its desk nor it is a fill's ground.
+    sheet = furniture.paper(plain, inverted=rectified.inverted, read=rectified.image)
+    fills = [item for item in furniture.find(
+        plain, inverted=rectified.inverted, read=rectified.image, parsed=True,
+        grounds=() if sheet is None else (sheet[1], sheet[0].color))
+        if item.kind == "fill"]
+    document.paper = None if sheet is None else sheet[0]
+    document.furniture = today
     document.style = style_module.measure(plain, inverted=rectified.inverted, read=rectified.image,
-                                          without=furniture.mask(document.furniture, plain.shape))
+                                          without=furniture.mask(today, plain.shape))
     boxes = [z.bbox for z in document.zones if z.bbox is not None]
     drawn = style_module.rectangles(plain, ground=document.style.page_bg,
                                     inverted=rectified.inverted)
     containers = (list(drawn) + _strips(_marked(plain, document.style.page_bg,
                                                 rectified.inverted), boxes)
-                  + [item.bbox for item in document.furniture
-                     if item.kind in ("fill", "frame")])
+                  + [item.bbox for item in today if item.kind in ("fill", "frame")])
     # A page laid out from its skeleton keeps the stretches it read there
     # (spec 0025, step 3); a page kept flat reads them as before.
     if not document.regions:
         document.regions = [lanes for region in structure(
             plain, boxes, ground=document.style.page_bg, inverted=rectified.inverted,
-            furniture=document.furniture)
+            furniture=today)
             for lanes in parted(uncut(region, document.zones), document.zones, containers)]
     own = style_module.boxes_for([z.bbox for z in document.zones], drawn)
     framed = rhythm.frames(document.zones, drawn, document.regions)
@@ -279,7 +291,7 @@ def measure(document: Document, rectified: Rectified,
                 own[index] = chain[-1]
                 if not outlined(plain, chain[-1]):
                     document.zones[index].outlined = False
-    ink = furniture.grounded(rectified.image, plain, document.furniture,
+    ink = furniture.grounded(rectified.image, plain, today,
                              inverted=rectified.inverted,
                              held=[z.bbox for z in document.zones if z.bbox is not None])
     for index, zone in enumerate(document.zones):
@@ -321,6 +333,8 @@ def measure(document: Document, rectified: Rectified,
     table_sizes(document)
     checkboxes.restore(type_, document)
     linebreaks.apart(document, cuts)
+    document.furniture = sorted([item for item in today if item.kind != "fill"] + fills,
+                                key=lambda f: (round(f.bbox.top, 4), f.bbox.left))
 
 
 EDGE = 2
