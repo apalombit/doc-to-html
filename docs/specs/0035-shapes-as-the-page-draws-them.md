@@ -1,6 +1,9 @@
 # The page's shapes, as the page draws them
 
-**Status: planned 2026-12-06.** It comes from the review of `E2E-2`, the
+**Status: shipped 2026-12-06 (`4166104`): step 0, step 1 and step 2's
+first half, the paper; the margins and step 3 set aside (§10). Since
+2026-12-07, Alessandro: these are the standard conversion workflow
+(`CLAUDE.md`'s first section).** Planned 2026-12-06. It comes from the review of `E2E-2`, the
 first end-to-end conversion of all 231 dev pages, run at `b97acbf`, with 30
 pages opened by eye. The review found four groups of fault. Alessandro chose
 the first: everything the page *draws* rather than prints. He asked for "a

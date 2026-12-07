@@ -250,6 +250,28 @@ class TestARightSetPartLeavesTheOthersTheirWidth:
         assert "flex:0 1 auto;margin-left:auto" in html
 
 
+class TestAPartBesideOthersAsWideAsThePageDrawsIt:
+    """Spec 0036, `_band`: each lane already runs from where the page
+    starts its part to where it starts the next, so the page's gap is in
+    it; the stylesheet's 2rem gap counted it twice. On a parsed page a part
+    is as wide as the page draws it, the page's room after it."""
+
+    def zones(self, parsed: bool) -> list[Zone]:
+        return [prose("left", BBox(0.10, 0.05, 0.40, 0.12), band=0, column=0, parsed=parsed),
+                prose("right", BBox(0.50, 0.05, 0.90, 0.12), band=0, column=1, parsed=parsed)]
+
+    def test_each_part_at_the_pages_width_and_gap(self) -> None:
+        html = body_of(render(document(self.zones(True))))
+        assert 'class="band" style="column-gap:0' in html
+        # The row runs 0.10 to 0.90: the left part 0.30 of it, then 0.10.
+        assert "flex:0 0 37.50%;box-sizing:border-box;margin-right:12.50%" in html
+        assert "flex:0 0 50.00%;box-sizing:border-box;margin-right:0.00%" in html
+
+    def test_today_keeps_its_shares(self) -> None:
+        html = body_of(render(document(self.zones(False))))
+        assert "column-gap:0" not in html and "flex:50.0 1 0" in html
+
+
 LINE = "A line the page prints once and we draw it once"
 
 

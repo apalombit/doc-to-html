@@ -21,7 +21,7 @@ from doc_to_html.engines.ollama import (
     TruncatedResponse,
     with_hint,
 )
-from doc_to_html.ir import BBox, Document, Kind, Role, Zone
+from doc_to_html.ir import BBox, Document, Kind, Role, Source, Zone
 from doc_to_html.orchestrator import Conversion, convert
 from doc_to_html.preprocess import RectifyError, rectify
 from doc_to_html.render import render
@@ -139,8 +139,27 @@ class TestTheFirstConversion:
                 replay, geometry("invoice_0001"))),
         )
         out = tmp_path / "out.html"
-        assert cli.main(["convert", str(INVOICE), "-o", str(out)]) == 0
+        assert cli.main(["convert", str(INVOICE), "-o", str(out), "--arm", "today"]) == 0
         assert "doc-ir" in out.read_text()
+
+    def test_the_cli_converts_by_d2_unless_asked(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """D2 is the standard workflow (2026-12-07): `doc-to-html convert`
+        takes it unless `--arm today` is given."""
+        from doc_to_html import cli
+
+        taken: list[Path] = []
+
+        def by_d2(image: Path) -> tuple[Document, str]:
+            taken.append(image)
+            return (Document(source=Source(path=str(image), sha256="0", width=1, height=1)),
+                    "<!DOCTYPE html><p>d2</p>")
+
+        monkeypatch.setattr(cli, "convert_d2", by_d2)
+        out = tmp_path / "out.html"
+        assert cli.main(["convert", str(INVOICE), "-o", str(out)]) == 0
+        assert taken == [INVOICE] and "d2" in out.read_text()
 
 
 class TestTheModelIsGivenASchema:

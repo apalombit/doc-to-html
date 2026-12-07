@@ -924,6 +924,17 @@ def _band(units: list[list[Zone]], document: Document, page: _Page,
     known = [t for t in starts if t is not None]
     first = min(known) if known else None
     lanes = _lanes(units, document, span)
+    after = (_after(units, document, span) if _SLOTS.get() is not None
+             else [0.0] * len(units))
+    exact = _SLOTS.get() is not None and bool(lanes) and lanes[0] is not None
+
+    def width(share: float, room: float) -> str:
+        # Spec 0036: as wide as the page draws it, the page's room after it.
+        if exact:
+            return (f"flex:0 0 {(share - room) * 100:.2f}%;box-sizing:border-box;"
+                    f"margin-right:{room * 100:.2f}%")
+        return f"flex:{share * 100:.1f} 1 0"
+
     runs = dict(_one_grid(units, document))
     indent = _indent_in_row(units[0], document, page, span) if units else 0.0
     # Spec 0028: a unit after a rule down the row's gutter runs the row's
@@ -932,8 +943,8 @@ def _band(units: list[list[Zone]], document: Document, page: _Page,
     # Not one a rule is drawn under: stretched, it would draw the rule low.
     ruled = ({id(document.zones[index]) for index in drawn.dividers
               if index not in drawn.bottoms} if drawn is not None else set())
-    after = {position for position, unit in enumerate(units)
-             if id(unit[0]) in ruled and not unit[0].boxed and unit[0].fill is None}
+    stretched = {position for position, unit in enumerate(units)
+                 if id(unit[0]) in ruled and not unit[0].boxed and unit[0].fill is None}
     setting_right = len(units) > 1 and len(units[-1]) == 1 and units[-1][0].align == "right"
     parts = []
     position = 0
@@ -941,17 +952,17 @@ def _band(units: list[list[Zone]], document: Document, page: _Page,
         end = runs.get(position, position + 1)
         begun = [t for t in starts[position:end] if t is not None]
         extra = []
-        if position in after:
+        if position in stretched:
             extra.append("align-self:stretch")
         if first is not None and begun and min(begun) - first >= 1:
-            down = "padding-top" if position in after else "margin-top"
+            down = "padding-top" if position in stretched else "margin-top"
             extra.append(f"{down}:{_px(min(begun) - first)}")
         if position == 0 and indent:
             extra.append(_indented(indent, lanes, end, span, page))
         if end - position > 1:
             shares = [share for share in lanes[position:end] if share is not None]
             if len(shares) == end - position:
-                extra.append(f"flex:{sum(shares) * 100:.1f} 1 0")
+                extra.append(width(sum(shares), after[end - 1]))
             parts.append(_grid_unit([unit[0] for unit in units[position:end]], document,
                                     ";".join(extra)))
             position = end
@@ -969,7 +980,7 @@ def _band(units: list[list[Zone]], document: Document, page: _Page,
                 and len(unit) == 1 and unit[0].align == "right"):
             extra.append("flex:0 1 auto;margin-left:auto")
         elif (lane := lanes[position]) is not None:
-            extra.append(f"flex:{lane * 100:.1f} 1 0")
+            extra.append(width(lane, after[position]))
         parts.append(_unit(unit, document, page,
                            plain=id(unit[0]) in plain, extra=";".join(extra)))
         position = end
@@ -980,7 +991,8 @@ def _band(units: list[list[Zone]], document: Document, page: _Page,
                                 or _on_its_ground(unit[-1], document)))
                is not None]
     return _Row("band", "".join(parts), zones,
-                min(tops) if tops else None, max(bottoms) if bottoms else None)
+                min(tops) if tops else None, max(bottoms) if bottoms else None,
+                style=["column-gap:0"] if exact else [])
 
 
 def _indent_in_row(unit: list[Zone], document: Document, page: _Page,
@@ -1188,6 +1200,30 @@ def _lanes(units: list[list[Zone]], document: Document,
     if any(b <= a for a, b in zip(edges, edges[1:])):
         return [None] * len(units)
     return [(b - a) / (right - left) for a, b in zip(edges, edges[1:])]
+
+
+def _after(units: list[list[Zone]], document: Document,
+           span: tuple[float, float] | None) -> list[float]:
+    """The room the page leaves after each unit of a row, between where its
+    extent (`_extent`) ends and where the page starts the next unit, as a
+    share of the row, in `_lanes`' measure; 0 for the last unit, and for
+    every unit where `_lanes` gives none.
+
+    **On a parsed page a unit is drawn as wide as the page draws it, this
+    room after it** (spec 0036): each lane runs from where the page starts
+    its unit to where it starts the next, so the page's gap is already in
+    it, and the stylesheet's `gap:2rem` counted it twice. c0567's card text
+    stood 47 px from its picture, where the page sets it 14 px; c0023's
+    field labels each started further right than the page's."""
+    if _lanes(units, document, span)[0] is None or span is None:
+        return [0.0] * len(units)
+    extents = [_extent(unit, document) for unit in units]
+    boxes = [box for box in extents if box is not None]
+    left = min([span[0]] + [box.left for box in boxes])
+    right = max([span[1]] + [box.right for box in boxes])
+    starts = [box.left for box in boxes[1:]]
+    return [max(0.0, start - min(box.right, start)) / (right - left)
+            for box, start in zip(boxes, starts)] + [0.0]
 
 
 def _extent(unit: list[Zone], document: Document) -> BBox | None:
