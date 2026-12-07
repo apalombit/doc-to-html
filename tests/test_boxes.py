@@ -8,8 +8,9 @@ from __future__ import annotations
 
 import re
 
+from doc_to_html.adapter import ENGINE
 from doc_to_html.ir import (BBox, Block, Document, Flow, Furniture, Kind, Pair,
-                            Region, Role, Source, Style, Zone, cell)
+                            Region, Role, Row, Source, Style, Zone, cell)
 from doc_to_html import furnish
 from doc_to_html.ir import Look
 from doc_to_html.render import (HABIT, PEERS, PLACED_CSS, WRAPS, _aligned, _copies, _edges, _extent,
@@ -460,6 +461,45 @@ class TestStepThreeADrawnStripIsOneContainer:
         zone.bbox = BBox(0.74, 0.05, 1.0, 1.0)
         assert not furnish.anchor(page([zone], furniture=[STRIP])).bands
 
+    def test_3b_a_frames_strip_lies_behind_its_top_row_alone(self) -> None:
+        """Spec 0028: c0045's sections, each a box opening on a teal strip
+        over its title, its fields in rows under it. The fields took the
+        strip too: a teal bar behind each, and its width, which pressed the
+        field beside it to a word a line."""
+        section = BBox(0.0, 0.0, 1.0, 0.5)
+        strip = Furniture(kind="fill", bbox=BBox(0.0, 0.0, 1.0, 0.05), color=TEAL)
+        title = pairs((("1. IDENTIFICATION", at(0.02, 0.01, wide=0.3)), None),
+                      box=BBox(0.02, 0.01, 0.32, 0.04), frame=section, band=0)
+        left = pairs((("Insurance", at(0.02, 0.2)), ("Health, policy 0042", at(0.08, 0.2))),
+                     box=BBox(0.02, 0.2, 0.38, 0.22), frame=section, band=1)
+        right = pairs((("Contact", at(0.66, 0.2)), ("Rui Matos", at(0.72, 0.2))),
+                      box=BBox(0.66, 0.2, 0.94, 0.22), frame=section, band=1, column=1)
+        document = page([title, left, right], furniture=[strip])
+        assert list(furnish.anchor(document).bands) == [0]
+        assert _extent([right], document) == right.bbox
+
+    def test_3b_not_a_zone_under_the_strip_where_another_stands_on_it(self) -> None:
+        # c0011: the diary table opens on the strip; the line under it, set
+        # inside the table's box, took the strip and drew a black bar.
+        section = BBox(0.0, 0.0, 1.0, 0.5)
+        strip = Furniture(kind="fill", bbox=BBox(0.0, 0.0, 1.0, 0.05), color=TEAL)
+        diary = Zone(kind=Kind.TABLE, role=Role.BODY, bbox=BBox(0.02, 0.0, 0.98, 0.45),
+                     frame=section, complete=True)
+        under = pairs((("11. List every journey", at(0.02, 0.06, wide=0.4)), None),
+                      box=BBox(0.02, 0.06, 0.42, 0.08), frame=section)
+        assert not furnish.anchor(page([diary, under], furniture=[strip])).bands
+
+    def test_3b_a_frames_top_row_takes_its_strip_each_its_own_width(self) -> None:
+        section = BBox(0.0, 0.0, 1.0, 0.5)
+        strip = Furniture(kind="fill", bbox=BBox(0.0, 0.0, 1.0, 0.05), color=TEAL)
+        one = pairs((("SEAT", at(0.02, 0.07)), ("12A", at(0.02, 0.1))),
+                    box=BBox(0.02, 0.07, 0.3, 0.12), frame=section)
+        two = pairs((("GATE", at(0.6, 0.07)), ("B4", at(0.6, 0.1))),
+                    box=BBox(0.6, 0.07, 0.9, 0.12), frame=section, column=1)
+        bands = furnish.anchor(page([one, two], furniture=[strip])).bands
+        assert [(i, b.bbox.left, b.bbox.right) for i, b in bands.items()] == [
+            (0, 0.02, 0.3), (1, 0.6, 0.9)]
+
     def test_3c_a_heading_with_no_measured_size_takes_its_lines(self) -> None:
         """`BOARDING PASS`, white on teal, which `style.heading_sizes` does
         not measure."""
@@ -585,6 +625,90 @@ class TestTheInsetIsThePages:
         first = re.findall(r'class="lane" style="([^"]*)"', html)[0]
         assert "background:rgb(38,51,63)" in first
         assert re.search(r"padding:\d+px 30px \d+px 30px", first)
+
+    def test_a_lane_drawn_whole_in_its_frame_is_inset_by_the_frame_alone(self) -> None:
+        # Spec 0028: c0516's sidebar, a frame round its photo and its lines,
+        # was padded again by its lane down to the name under the photo.
+        ground = (22, 66, 60)
+        side = [Zone(kind=Kind.PROSE, role=Role.BODY, column=0, band=band, complete=True,
+                     bbox=BBox(0.03, top, 0.25, top + 0.02), fill=ground,
+                     frame=BBox(0.0, 0.0, 0.34, 1.0),
+                     blocks=[Block(kind="paragraph", lines=[
+                         cell(text, ENGINE, BBox(0.03, top, 0.25, top + 0.02))])])
+                for band, (text, top) in enumerate((("Brooke Jackson", 0.2),
+                                                    ("CONTACT", 0.3)))]
+        main = Zone(kind=Kind.PROSE, role=Role.BODY, column=1, complete=True,
+                    bbox=BBox(0.4, 0.05, 0.9, 0.1),
+                    blocks=[Block(kind="paragraph", lines=[
+                        cell("PROFILE", ENGINE, BBox(0.4, 0.05, 0.5, 0.07))])])
+        fill = Furniture(kind="fill", bbox=BBox(0.0, 0.0, 0.34, 1.0), color=ground)
+        lanes = Region(top=0.0, bottom=1.0, flow=Flow.COLUMNS, splits=(0.34,))
+        html = body_of(render(page([*side, main], regions=[lanes], furniture=[fill])))
+        first = re.findall(r'class="lane" style="([^"]*)"', html)[0]
+        assert 'class="frame"' in html and "padding" not in first
+
+
+class TestABoxInsideABox:
+    """Spec 0028: a box the page draws inside another is drawn inside it."""
+
+    def test_a_cards_fields_box_is_drawn_inside_the_card(self) -> None:
+        # c0587: each plan's card holds a box of Readers and Billing fields.
+        # With one frame a Zone, the card closed above the fields and their
+        # box was drawn under it.
+        card, fields = BBox(0.05, 0.05, 0.5, 0.6), BBox(0.08, 0.45, 0.47, 0.55)
+
+        def zone(text: str, band: int, top: float, **kw: object) -> Zone:
+            box = BBox(0.1, top, 0.4, top + 0.03)
+            return Zone(kind=Kind.PROSE, role=Role.BODY, band=band, complete=True, bbox=box,
+                        blocks=[Block(kind="paragraph", lines=[cell(text, ENGINE, box)])],
+                        **kw)  # type: ignore[arg-type]
+        zones = [zone("Reader", 0, 0.1, frame=card), zone("£0 always", 1, 0.2, frame=card),
+                 zone("READERS", 2, 0.47, frame=fields, within=[card]),
+                 zone("BILLING", 3, 0.5, frame=fields, within=[card])]
+        depth = frames_round(body_of(render(page(zones))))
+        assert depth["Reader"] == depth["£0 always"] == 1
+        assert depth["READERS"] == depth["BILLING"] == 2
+
+    def test_a_box_the_page_paints_and_draws_no_line_round_keeps_its_inset(self) -> None:
+        # c0148's beige BILLED TO panel: no grey line round it, its type
+        # still set in from its edges.
+        box = BBox(0.05, 0.05, 0.4, 0.3)
+        zones = [Zone(kind=Kind.PROSE, role=Role.BODY, complete=True, boxed=True, frame=box,
+                      fill=(241, 236, 225), outlined=outlined,
+                      bbox=BBox(0.08, 0.08, 0.3, 0.12),
+                      blocks=[Block(kind="paragraph", lines=[
+                          cell("BILLED TO", ENGINE, BBox(0.08, 0.08, 0.3, 0.12))])])
+                 for outlined in (None, False)]
+        drawn, painted = (section_style(body_of(render(page([z]))), "BILLED TO") for z in zones)
+        assert "border-color:transparent" in painted and "border-color" not in drawn
+        assert "padding" in painted
+
+
+def frames_round(html: str) -> dict[str, int]:
+    """How many frames each piece of text is drawn inside."""
+    from html.parser import HTMLParser
+
+    class Depth(HTMLParser):
+        def __init__(self) -> None:
+            super().__init__()
+            self.stack: list[bool] = []
+            self.found: dict[str, int] = {}
+
+        def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+            if tag == "div":
+                self.stack.append(dict(attrs).get("class") == "frame")
+
+        def handle_endtag(self, tag: str) -> None:
+            if tag == "div" and self.stack:
+                self.stack.pop()
+
+        def handle_data(self, data: str) -> None:
+            if data.strip():
+                self.found[data.strip()] = sum(self.stack)
+
+    parser = Depth()
+    parser.feed(html)
+    return parser.found
 
 
 def strip_and_grid(left: float, **fields: object) -> list[Zone]:
@@ -778,3 +902,38 @@ class TestAKeptLineInItsOwnColour:
     def test_todays_pipeline_is_left_as_it_was(self) -> None:
         html = body_of(render(kept_lines("ollama")))
         assert '<span style="color:rgb(180,68,28)">' not in html
+
+
+class TestATotalsLabelBesideItsAmount:
+    """Spec 0027, cause 7: invoice_0001's `Total:`, printed right before its
+    `$385.00`, in the column of the items' names — D2's only."""
+
+    @staticmethod
+    def table(label_box: BBox, amount: str = "$385.00", engine: str = ENGINE) -> Zone:
+        rows = [Row(cells=[cell("Website design", engine, BBox(0.04, 0.50, 0.20, 0.52)),
+                           cell("$300.00", engine, BBox(0.86, 0.50, 0.96, 0.52))]),
+                Row(cells=[cell("Hosting", engine, BBox(0.04, 0.54, 0.12, 0.56)),
+                           cell("$75.00", engine, BBox(0.88, 0.54, 0.96, 0.56))]),
+                Row(cells=[cell("Total:", engine, label_box),
+                           cell(amount, engine, BBox(0.87, 0.58, 0.96, 0.60))])]
+        return Zone(kind=Kind.TABLE, role=Role.BODY, bbox=BBox(0.03, 0.49, 0.97, 0.61),
+                    rows=rows, complete=True)
+
+    @staticmethod
+    def drawn(zone: Zone) -> str:
+        html = body_of(render(page([zone])))
+        return html[:html.index("Total:")].rsplit("<td", 1)[1]
+
+    def test_the_label_is_set_flush_against_its_amount(self) -> None:
+        assert "text-align:right" in self.drawn(self.table(BBox(0.79, 0.58, 0.855, 0.60)))
+
+    def test_a_label_where_the_column_starts_stays_left(self) -> None:
+        assert "text-align:right" not in self.drawn(self.table(BBox(0.04, 0.58, 0.10, 0.60)))
+
+    def test_a_value_that_is_no_amount_leaves_its_label(self) -> None:
+        zone = self.table(BBox(0.79, 0.58, 0.855, 0.60), amount="Approx. 95 g")
+        assert "text-align:right" not in self.drawn(zone)
+
+    def test_todays_pipeline_is_untouched(self) -> None:
+        zone = self.table(BBox(0.79, 0.58, 0.855, 0.60), engine="fixture")
+        assert "text-align:right" not in self.drawn(zone)

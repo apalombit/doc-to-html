@@ -11,12 +11,12 @@ from __future__ import annotations
 
 import re
 
-from doc_to_html.adapter import Region, laid_out, regions_of
+from doc_to_html.adapter import Region, _union, laid_out, regions_of
 from doc_to_html.ir import (BBox, Cell, Document, Flow, Furniture, Kind, Look, Region as IRRegion,
                             Reading, Row, RowRole, Source, Zone)
 from doc_to_html.parser_first import readable, table_sizes, with_grids
 from doc_to_html.render import render
-from doc_to_html.skeleton import Part, check, skeleton
+from doc_to_html.skeleton import Part, _loose, check, skeleton
 
 
 def block(index: int, box: tuple[float, float, float, float], label: str = "text",
@@ -41,12 +41,13 @@ class TestTheOrderChoosesTheCut:
         assert {(0, 1, 2), (3, 4, 5)} <= set(parts(root, "rows"))
 
     def test_label_value_rows_read_across_are_never_a_column_of_labels(self) -> None:
-        # Touching rows, no gap across; read label, value, label, value.
+        # Rows a third of a line into each other, past `SLIVER`, so no gap
+        # across; read label, value, label, value.
         regions = []
         for row in range(3):
             top = 0.1 + 0.02 * row
-            regions += [block(2 * row, (0.05, top, 0.2, top + 0.02)),
-                        block(2 * row + 1, (0.3, top, 0.6, top + 0.02))]
+            regions += [block(2 * row, (0.05, top, 0.2, top + 0.03)),
+                        block(2 * row + 1, (0.3, top, 0.6, top + 0.03))]
         root = skeleton(regions)
         assert not parts(root, "columns")
         assert [p.note for p in root.walk() if p.kind == "flat"] == [
@@ -60,6 +61,115 @@ class TestTheOrderChoosesTheCut:
                         block(2 * row + 1, (0.3, top, 0.6, top + 0.02))]
         root = skeleton(regions)
         assert parts(root, "grid") == [(0, 1, 2, 3, 4, 5)]
+
+
+def item(first: int, left: float, tops: list[float]) -> list[Region]:
+    """One block a line, each 20 px tall, at these tops, in a lane 400 px wide."""
+    return [block(first + n, (left, top, left + 0.4, top + 0.02)) for n, top in enumerate(tops)]
+
+
+class TestRowsOfItems:
+    """Spec 0027, cause 1: a grid of items no box is drawn round, read
+    column by column, is rows of items; nothing else is."""
+
+    def test_rows_of_items_read_column_by_column_are_rows(self) -> None:
+        # c0384: four questions, two a row, 60 px between the rows and 15 px
+        # at most inside a question; read 1, 3, then 2, 4.
+        first, third = [0.10, 0.135, 0.165, 0.19], [0.27, 0.305, 0.335, 0.36]
+        regions = (item(0, 0.05, first) + item(4, 0.05, third)
+                   + item(8, 0.55, first[:2]) + item(10, 0.55, third[:2]))
+        root = skeleton(regions)
+        assert parts(root, "columns") == [(0, 1, 2, 3, 8, 9), (4, 5, 6, 7, 10, 11)]
+        assert all(p.items for p in root.walk() if p.kind == "columns")
+
+    def test_two_columns_of_paragraphs_sharing_one_gap_stay_columns(self) -> None:
+        # Each column's paragraphs 10 px apart; one of those gaps runs
+        # through both columns by chance, no wider than the rest.
+        text = "one\ntwo\nthree"
+        left = [(0.10, 0.15), (0.16, 0.21), (0.22, 0.27), (0.28, 0.33),
+                (0.34, 0.39), (0.40, 0.45), (0.46, 0.51), (0.52, 0.57)]
+        right = [(0.10, 0.19), (0.20, 0.26), (0.27, 0.33), (0.34, 0.38),
+                 (0.39, 0.44), (0.45, 0.50), (0.51, 0.57)]
+        regions = [block(0, (0.05, 0.03, 0.95, 0.05))]
+        regions += [block(1 + n, (0.05, t, 0.48, b), content=text) for n, (t, b) in enumerate(left)]
+        regions += [block(9 + n, (0.52, t, 0.95, b), content=text) for n, (t, b) in enumerate(right)]
+        root = skeleton(regions)
+        assert tuple(range(1, 16)) in parts(root, "columns")
+        assert not any(p.items for p in root.walk())
+
+    def test_a_row_of_items_is_never_a_grid(self) -> None:
+        # c0585: four cards, two a row, their lines level across the row;
+        # read column by column. Each row of two cards is not a table.
+        first, third = [0.10, 0.13, 0.16, 0.19], [0.27, 0.30, 0.33, 0.36]
+        regions = (item(0, 0.05, first) + item(4, 0.05, third)
+                   + item(8, 0.55, first) + item(12, 0.55, third))
+        root = skeleton(regions)
+        assert parts(root, "columns") == [(0, 1, 2, 3, 8, 9, 10, 11),
+                                          (4, 5, 6, 7, 12, 13, 14, 15)]
+        assert not parts(root, "grid")
+
+    def test_a_grid_of_fields_under_a_heading_stays_a_grid(self) -> None:
+        # c0493: two rows of two fields, a label over its value, read
+        # column by column: a field's size, so a form's grid, not items.
+        regions = [block(0, (0.05, 0.03, 0.95, 0.05))]
+        regions += item(1, 0.05, [0.10, 0.125, 0.175, 0.20]) + item(5, 0.55, [0.10, 0.125,
+                                                                              0.175, 0.20])
+        root = skeleton(regions)
+        assert parts(root, "grid") == [(1, 2, 3, 4, 5, 6, 7, 8)]
+
+
+def fields(first: int, tops: tuple[float, ...], order: tuple[int, ...]
+           ) -> list[Region]:
+    """Rows of three fields, a block each, at these tops; numbered in `order`
+    (the parser's), row by row, left to right."""
+    spots = [(top, left) for top in tops for left in (0.36, 0.56, 0.76)]
+    return [block(first + n, (left, top, left + 0.12, top + 0.02))
+            for n, (top, left) in zip(order, spots)]
+
+
+class TestAGridOfFieldsIsOneGrid:
+    """Spec 0028, class 4: a form's fields, rows of labels and values the
+    page sets on shared columns, are one grid whichever way the parser's
+    order cut them."""
+
+    def test_rows_cut_differently_by_the_order_are_one_grid(self) -> None:
+        # c0493's six dates under their labels: the first two rows read
+        # label, label, value, label, value, value; the last two read the
+        # first column down, then the rest. Cut into a row of labels, a row
+        # of values and a third part cut down, its first column apart.
+        regions = [block(0, (0.36, 0.20, 0.80, 0.24))]
+        regions += fields(1, (0.29, 0.32), (0, 1, 3, 2, 4, 5))
+        regions += fields(7, (0.36, 0.39), (0, 2, 3, 1, 5, 4))
+        regions += [block(13, (0.36, 0.47, 0.66, 0.50))]
+        root = skeleton(regions)
+        (grid,) = [p for p in root.walk() if p.kind == "grid"]
+        assert grid.blocks == tuple(range(1, 13))
+        assert [row.blocks for row in grid.children] == [
+            (1, 2, 4), (3, 5, 6), (7, 9, 10), (8, 11, 12)]
+
+    def test_a_heading_over_the_fields_and_a_line_under_them_are_not_in_it(self) -> None:
+        regions = [block(0, (0.36, 0.25, 0.50, 0.27))]
+        regions += fields(1, (0.29, 0.32), (0, 1, 3, 2, 4, 5))
+        regions += fields(7, (0.36, 0.39), (0, 2, 3, 1, 5, 4))
+        regions += [block(13, (0.36, 0.42, 0.45, 0.44))]
+        root = skeleton(regions)
+        assert parts(root, "grid") == [tuple(range(1, 13))]
+
+    def test_two_columns_of_lines_one_running_on_are_no_grid(self) -> None:
+        # c0124, c0522: the left column's lines level with the right's, and
+        # one more under them; drawn as rows, its last line went across the
+        # page. A grid opens and closes on a row of two cells.
+        regions = [block(0, (0.05, 0.10, 0.30, 0.12)), block(1, (0.05, 0.13, 0.30, 0.15)),
+                   block(2, (0.05, 0.16, 0.30, 0.18)),
+                   block(3, (0.60, 0.10, 0.80, 0.12)), block(4, (0.60, 0.13, 0.80, 0.15))]
+        assert not parts(skeleton(regions), "grid")
+
+    def test_two_columns_of_paragraphs_level_at_the_top_are_no_grid(self) -> None:
+        # Their first lines level; the right one runs on past the left's
+        # second paragraph's top.
+        regions = [block(0, (0.05, 0.10, 0.45, 0.15)), block(1, (0.05, 0.16, 0.45, 0.21)),
+                   block(2, (0.55, 0.10, 0.95, 0.19)), block(3, (0.55, 0.20, 0.95, 0.25))]
+        assert not parts(skeleton(regions), "grid")
 
 
 class TestDrawnBoxes:
@@ -102,6 +212,16 @@ class TestDrawnBoxes:
         root = skeleton(regions, drawn + [BBox(0.05, 0.1, 0.968, 0.3)])
         assert parts(root, "box") == [(0, 1), (2, 3), (4, 5)]
 
+    def test_the_outline_of_a_row_of_field_boxes_is_cut_as_one_and_not_drawn(self) -> None:
+        # Spec 0027, cause 4: c0153's two field boxes, a value in each, also
+        # found as one frame across the row; the page draws two boxes.
+        regions = [block(0, (0.03, 0.15, 0.28, 0.17)), block(1, (0.66, 0.15, 0.85, 0.17)),
+                   block(2, (0.04, 0.185, 0.22, 0.215)), block(3, (0.67, 0.185, 0.86, 0.215))]
+        fields = [BBox(0.028, 0.179, 0.644, 0.228), BBox(0.664, 0.179, 0.972, 0.228)]
+        root = skeleton(regions, fields + [BBox(0.028, 0.179, 0.972, 0.228)])
+        (row,) = [p for p in root.walk() if p.kind == "box"]
+        assert row.blocks == (2, 3) and row.drawn is None
+
 
 class TestLiftingIsALastResort:
     def test_a_full_width_line_under_a_row_is_its_own_row(self) -> None:
@@ -124,6 +244,48 @@ class TestLiftingIsALastResort:
         root = skeleton(regions)
         assert [c.blocks for c in root.children[0].children] == [(0, 1, 3), (2,)]
 
+    def test_a_block_under_both_columns_is_a_row_under_them_whatever_the_order(self) -> None:
+        # Spec 0028: c0347's closing paragraph, the width of both columns
+        # under them, read before the right one's last lines; lifted into
+        # the right lane, it was drawn there at half its width.
+        regions = [block(0, (0.05, 0.10, 0.45, 0.20), content="a\nb"),
+                   block(1, (0.05, 0.22, 0.45, 0.40), content="a\nb"),
+                   block(2, (0.55, 0.10, 0.95, 0.25), content="a\nb"),
+                   block(3, (0.05, 0.50, 0.95, 0.52)),
+                   block(4, (0.55, 0.27, 0.95, 0.45), content="a\nb")]
+        root = skeleton(regions)
+        assert [c.blocks for c in root.children[0].children] == [(0, 1, 2, 4), (3,)]
+        assert parts(root, "columns") == [(0, 1, 2, 4)]
+
+    def test_a_figure_wider_than_its_column_beside_the_other_is_lifted(self) -> None:
+        # The right column's lines run beside the figure, set in past it.
+        regions = [block(0, (0.05, 0.10, 0.45, 0.20), content="a\nb"),
+                   block(1, (0.05, 0.22, 0.60, 0.40), "image"),
+                   block(2, (0.55, 0.10, 0.95, 0.26), content="a\nb"),
+                   block(3, (0.65, 0.28, 0.95, 0.40), content="a\nb")]
+        root = skeleton(regions)
+        (lifted,) = [p for p in root.walk() if p.lifted]
+        assert lifted.lifted == (1,)
+        assert [c.blocks for c in lifted.children] == [(0, 1), (2, 3)]
+
+
+class TestASliver:
+    def test_a_footer_line_a_tall_box_runs_into_is_its_own_row(self) -> None:
+        # c0197: the table's box 0.15 of a line into its two footer parts;
+        # with no gap across, the right part was a lane beside the table.
+        regions = [block(0, (0.05, 0.1, 0.95, 0.803), "table"),
+                   block(1, (0.05, 0.8, 0.3, 0.82), "footer"),
+                   block(2, (0.7, 0.8, 0.95, 0.82), "footer")]
+        root = skeleton(regions)
+        assert [c.blocks for c in root.children[0].children] == [(0,), (1, 2)]
+        assert parts(root, "columns") == [(1, 2)]
+
+    def test_boxes_a_line_deep_into_each_other_are_not_rows(self) -> None:
+        regions = [block(0, (0.05, 0.1, 0.95, 0.81), "table"),
+                   block(1, (0.05, 0.8, 0.3, 0.82), "footer"),
+                   block(2, (0.7, 0.8, 0.95, 0.82), "footer")]
+        assert (0,) not in [c.blocks for c in skeleton(regions).children[0].children]
+
 
 class TestThePagesEdges:
     def test_a_page_number_set_with_the_header_is_its_top_row(self) -> None:
@@ -132,6 +294,60 @@ class TestThePagesEdges:
                    block(2, (0.05, 0.1, 0.95, 0.12)), block(3, (0.05, 0.2, 0.95, 0.22))]
         root = skeleton(regions)
         assert [c.blocks for c in root.children] == [(0, 1), (2, 3)]
+
+
+class TestNoCutThroughADrawnLine:
+    """Spec 0028: c0427's cards, each a rule drawn between its description
+    and its CODE, SIZE and FINISH, cut down by the parser's order."""
+
+    RULE = BBox(0.10, 0.32, 0.40, 0.321)
+
+    def card(self) -> list[Region]:
+        # Read CODE, description, SIZE, title, FINISH, picture: the cut
+        # down sets nothing against that order.
+        return [block(0, (0.10, 0.33, 0.15, 0.36)), block(1, (0.10, 0.24, 0.30, 0.31)),
+                block(2, (0.17, 0.33, 0.25, 0.36)), block(3, (0.10, 0.21, 0.20, 0.23)),
+                block(4, (0.33, 0.33, 0.40, 0.39)), block(5, (0.34, 0.21, 0.38, 0.29), "image")]
+
+    def test_a_line_across_both_columns_makes_the_card_rows(self) -> None:
+        assert skeleton(self.card()).children[0].kind == "columns"
+        root = skeleton(self.card(), rules=[self.RULE])
+        assert root.children[0].kind == "rows"
+        assert [c.blocks for c in root.children[0].children] == [(1, 3, 5), (0, 2, 4)]
+
+    def test_a_line_under_one_side_s_picture_parts_the_card_too(self) -> None:
+        # The Dutch hoe card: the line parts the words from the fields and
+        # runs under the picture.
+        regions = [block(0, (0.10, 0.21, 0.20, 0.23)), block(1, (0.10, 0.24, 0.28, 0.30)),
+                   block(2, (0.10, 0.33, 0.25, 0.36)), block(3, (0.32, 0.215, 0.38, 0.30), "image")]
+        assert skeleton(regions).children[0].kind == "columns"
+        root = skeleton(regions, rules=[self.RULE])
+        assert [c.blocks for c in root.children[0].children] == [(0, 1, 3), (2,)]
+
+    def test_a_line_through_a_block_parts_nothing(self) -> None:
+        # Two tables side by side, one rule of each found as one line.
+        regions = [block(0, (0.05, 0.1, 0.45, 0.5), "table"),
+                   block(1, (0.55, 0.1, 0.95, 0.5), "table")]
+        root = skeleton(regions, rules=[BBox(0.05, 0.3, 0.95, 0.301)])
+        assert root.children[0].kind == "columns"
+
+    def test_a_line_through_two_drawn_boxes_parts_neither(self) -> None:
+        # c0096's two checklist cards, a rule under each item at the same
+        # height in both, found as one line across the gap between them.
+        regions = []
+        for n, left in enumerate((0.05, 0.55)):
+            regions += [block(2 * n, (left, 0.10, left + 0.3, 0.12)),
+                        block(2 * n + 1, (left, 0.16, left + 0.3, 0.18))]
+        cards = [BBox(0.03, 0.08, 0.48, 0.20), BBox(0.53, 0.08, 0.98, 0.20)]
+        root = skeleton(regions, cards, rules=[BBox(0.04, 0.14, 0.97, 0.141)])
+        assert root.children[0].kind == "columns"
+
+    def test_a_drawn_box_s_edges_are_no_line(self) -> None:
+        # c0427's row of cards: their bottom edges, 9 px apart, one line.
+        cards = [BBox(0.03, 0.2, 0.25, 0.436), BBox(0.26, 0.2, 0.49, 0.436)]
+        edge = BBox(0.03, 0.435, 0.49, 0.436)
+        assert _loose([edge], cards, (1000, 1000), 20.0) == []
+        assert _loose([self.RULE], cards, (1000, 1000), 20.0) == [(False, self.RULE)]
 
 
 class TestTheCheck:
@@ -188,12 +404,39 @@ class TestLaidOutFromTheSkeleton:
                    raw(1, (0.10, 0.20, 0.40, 0.40), "image"),
                    raw(2, (0.50, 0.10, 0.90, 0.12), "paragraph_title", "B"),
                    raw(3, (0.50, 0.20, 0.90, 0.40), "image")]
-        # The left lane's own box is inside the frame: the frame wins, as
-        # c0511's ticket does over its stub.
-        frame = BBox(0.05, 0.05, 0.95, 0.45)
-        document, frames = laid(entries, [frame, BBox(0.08, 0.08, 0.42, 0.42)])
+        # The left lane's own box is inside the frame, as c0511's stub is
+        # inside its ticket: every Zone is framed by the outer box first,
+        # and the left lane's by its own box inside it (spec 0028).
+        frame, own = BBox(0.05, 0.05, 0.95, 0.45), BBox(0.08, 0.08, 0.42, 0.42)
+        document, frames = laid(entries, [frame, own])
         assert [r.banded for r in document.regions if r.flow is Flow.COLUMNS] == [True]
-        assert frames == [frame] * len(document.zones)
+        left = [z.bbox is not None and z.bbox.right < 0.45 for z in document.zones]
+        assert frames == [(frame, own) if inside else (frame,) for inside in left]
+
+
+class TestALiftedBlockSetsNoLaneEdge:
+    def test_the_split_is_where_the_lane_s_own_blocks_begin(self) -> None:
+        # Spec 0028: c0317's closing line, under both columns and read before
+        # the right one's last lines, lifted into the right lane: the lane
+        # began at the page's margin and the columns were drawn in steps.
+        entries = [raw(0, (0.05, 0.10, 0.30, 0.12), "paragraph_title", "LEFT"),
+                   raw(1, (0.05, 0.30, 0.30, 0.50), "image"),
+                   raw(2, (0.55, 0.10, 0.95, 0.12), "paragraph_title", "RIGHT"),
+                   raw(3, (0.05, 0.65, 0.70, 0.67), content="Yours sincerely"),
+                   raw(4, (0.55, 0.35, 0.95, 0.60), "image")]
+        boxes = {e["index"]: BBox(*(v / 1000 for v in e["bbox_2d"])) for e in entries}
+
+        def rows(*blocks: int) -> Part:
+            return Part("rows", _union([boxes[i] for i in blocks]), blocks,
+                        [Part("block", boxes[i], (i,)) for i in blocks])
+        left, right = rows(0, 1), rows(2, 3, 4)
+        columns = Part("columns", _union([left.box, right.box]), (0, 1, 2, 3, 4),
+                       [left, right], note="lifted [3]", lifted=(3,))
+        source = Source(path="page.png", sha256="0", width=1000, height=1000)
+        document, _ = laid_out(entries, Part("page", columns.box, columns.blocks, [columns]),
+                               source)
+        (lanes,) = [r for r in document.regions if r.flow is Flow.COLUMNS]
+        assert lanes.splits == (0.55,)
 
 
 class TestBandedIsWrittenOnlyWhereSet:
@@ -265,6 +508,13 @@ class TestAGridReadAsATable:
     def test_a_table_dropping_a_word_keeps_the_fragments(self) -> None:
         # c0024: the header's exam number, dropped by the table mode.
         table = "<table><tr><td>Name</td><td>Relationship</td></tr></table>"
+        assert with_grids(self.fragments, [self.grid(table)]) == self.fragments
+
+    def test_a_table_of_more_rows_than_the_page_prints_lines_keeps_the_fragments(self) -> None:
+        # c0045: two printed lines of fields read as three rows, the last
+        # field set alone on a line the page does not print.
+        table = ("<table><tr><td>Name</td><td>Relationship</td></tr>"
+                 "<tr><td>Peter Whitlock</td><td></td></tr><tr><td></td><td>Father</td></tr></table>")
         assert with_grids(self.fragments, [self.grid(table)]) == self.fragments
 
     def test_a_grid_holding_a_picture_larger_than_a_mark_is_not_read(self) -> None:

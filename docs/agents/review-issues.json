@@ -1,5 +1,5 @@
 {
- "stamp": "spec 0021 · step 6; spec 0022 · L3; spec 0023 · P1; spec 0024 · L5; spec 0026 · M1; spec 0026 · M2",
+ "stamp": "spec 0021 · step 6; spec 0022 · L3; spec 0023 · P1; spec 0024 · L5; spec 0026 · M1; spec 0026 · M2; spec 0029 · height; spec 0035 · shapes",
  "about": "The review's questions for Alessandro, one issue at a time, in rounds. Built into a page by tools/review_issues.py; his decisions land in the page's `issues` collection, one document per key, and are copied here under each issue's `decided`.",
  "rounds": [
   {
@@ -5771,7 +5771,145 @@
      }
     }
    ]
+  },
+  {
+   "name": "Round 15",
+   "date": "2026-11-29",
+   "title": "Round 15: the page's height as a budget, four questions before building",
+   "intro": "Spec 0029: a rendered page as tall as its page, the total held mechanically. Spec 0029 §5 asks four questions before it is built. Each answer below was tried in the browser on the 231 dev pages, drawn from H10 with no model. Closing the gaps below a part that runs long already brings 193 pages to the page's height, within 2% (H10: 104).",
+   "about": "Round 15: spec 0029 §5's questions, settled before building: a part's room and what gives way first, the line fit beside the height fit, how deep the gaps close, and the floor. Measured 2026-11-29 on the 231 dev pages from H10, the three layers prototyped as a script in the page, no model.",
+   "issues": [
+    {
+     "key": "h-room",
+     "kind": "plan",
+     "page": "c0585",
+     "title": "When a part runs past its room, what gives way first: the gaps below it, or its type?",
+     "what": "c0585's price cards are drawn a little taller than printed, so each pushes what follows down (H10: 1.05 of the page). A, type first: each card's type comes down until it fits its own slot. The Team, Studio and Campus cards go to 0.78, so £12, £29 and £75 are drawn a size under £0. B, gaps first: every card keeps its size, the gaps under the cards close, and the add-ons table and the footer end where the page puts them.",
+     "says": {
+      "checks": "Measured",
+      "often": "What it means"
+     },
+     "checks": "On the 231 dev pages. Type first: type changed on 166 pages, 318 parts, 142 of them past their slot by under 10 px; 214 pages at the page's height. Gaps first: type changed on 55 pages; 217 at the page's height. H10: 104.",
+     "claude": "Gaps first. A gap closed by a few pixels is a minor shift. Type cut by more than 10% where its size was right is a major type fault, and type first does it on most pages, for overflows the gap below takes anyway. The other side is c0384. Its headline is set in a face wider than the page's and takes two lines. Type first draws it in one line, as printed. Gaps first keeps two lines and pulls the rows below back to their places. That fault is the face's, and it stays visible.",
+     "often": "A part's room is its slot (its top on the page to the next row's top) plus every gap below it, down to the page's foot, that nothing else needs. Its type comes down only where the page would otherwise grow.",
+     "proposes": "Gaps first: a part's room is its slot and the free gaps below it; its type comes down only where the page would grow.",
+     "source_img": "crops/h-room-source.webp",
+     "source_crop": [
+      0,
+      0,
+      800,
+      675
+     ],
+     "source_caption": "The page, c0585",
+     "render_img": "crops/h-room-render.webp",
+     "render_caption": "A type first · B gaps first"
+    },
+    {
+     "key": "h-lines",
+     "kind": "plan",
+     "page": "c0574",
+     "title": "Keep the line fit, with the height fit after it?",
+     "what": "c0574 prints each card value on one line. A, the height fit alone: the cards run long, the gaps below take it, the page holds its height, so nothing brings the type down. Every Saturday, $45 per visit and Two gardeners stay broken on two lines. B, the line fit kept (spec 0028 §11): each value on its one printed line, the type at 0.86 to 0.94 of its size.",
+     "says": {
+      "checks": "Measured",
+      "often": "How often"
+     },
+     "checks": "The line fit holds 126 blocks on 74 pages to their printed lines. Height alone reaches almost none of them, because the page holds without it. Height reaches what the line fit cannot: a table's cells, a paragraph the parser gave as one entry, a block that needs more than the floor (c0384, c0409, c0522 hold with it).",
+     "claude": "Both. They keep two different rules. The line fit: a line printed once is drawn once, wherever there is room; a line split where it had room is a major fault. The height fit: the page's total. The line fit runs first, block by block; then the gaps close; then the height fit acts on what still reaches the page's foot.",
+     "often": "Line fit: 74 dev pages. Height fit: 55.",
+     "proposes": "Both: the line fit first where the count is known, then the height fit, only where the page would grow.",
+     "source_img": "crops/h-lines-source.webp",
+     "source_crop": [
+      0,
+      0,
+      540,
+      350
+     ],
+     "source_caption": "The page, c0574",
+     "render_img": "crops/h-lines-render.webp",
+     "render_caption": "A height fit alone · B line fit kept"
+    },
+    {
+     "key": "h-depth",
+     "kind": "plan",
+     "page": "the dev pages",
+     "title": "Close gaps at every level, and only below a part that runs long?",
+     "what": "Every level means inside lanes, frames and nests as well as between the page's own rows. Each stack starts a row where the page puts it, or right after the row above if that one runs long. Only gaps below the part close; the rows above it stay where printed. The spec sketched a fixed-height flex column, which takes room from every row on the page, above the part too. The page's foot, the margin under the last row, is the last gap. On c0536 it was measured from the last line, while the frame round the content reaches 45 px further, so that room was counted twice: 1.15 of the page, 1.00 with the foot as what is left of the page.",
+     "says": {
+      "checks": "Measured",
+      "often": "Watch"
+     },
+     "checks": "Gaps alone, no type changed: every level, 177 pages at the page's height; top level only, 176. They differ on 3 pages (c0093, c0511, c0587), by 1 to 2% of the height. With the foot as what is left of the page: 193. H10: 104.",
+     "claude": "Every level. It is one rule for every stack, and a lane that runs long takes it back in its own lane, so the lane beside it keeps its rows level with it. Below only: a row above the part has no reason to move.",
+     "often": "A gap the page leaves between two boxes can close to nothing: c0574's three cards touch where the page leaves 12 px between them. To be judged by eye on the sheets.",
+     "proposes": "Every level, below the part only, the page's foot last."
+    },
+    {
+     "key": "h-floor",
+     "kind": "plan",
+     "page": "c0079",
+     "title": "Where type must come down: whose, how far, and what if the page still does not fit?",
+     "what": "Type comes down only in the Zones whose overflow reaches the page's foot (the gaps below them used up). They come down together, 0.02 at a time, until the page holds. The floor is 0.7, the line fit's. Drawn with no floor, every page it held needed 0.76 or more, except ticket_0020 (0.32, its four fields drawn as a list), c0378 (0.42) and c0600 (0.56); nothing lies between 0.56 and 0.76. A fit that cannot hold the page at 0.7 is undone, and the check names the page and the parts that ran long. c0079 is one: its checklist is read into the wrong column widths, and type alone would need under 0.2.",
+     "says": {
+      "checks": "Measured",
+      "often": "How often"
+     },
+     "checks": "Gaps first with this fit: 217 pages at the page's height, 7 a tenth or more taller (H10: 28). With the type kept at 0.7 instead of undone: 220 and 2, with type cut by 30% on pages whose fault is their structure.",
+     "claude": "Undo it. Type cut by 30% to half-hide a structural fault adds a major type fault, and the fault stops showing as a page too tall. The check names it instead.",
+     "often": "Fitted on 55 pages: 35 hold, 20 undone and named (ticket_0020, c0079, c0072, c0378, c0112, c0587, c0008…). 5 of the 20 run long outside any part, from a rule or a margin, and are named as such.",
+     "proposes": "The Zones whose overflow reaches the foot, together, down to 0.7; undone where the page still does not fit, and named.",
+     "source_img": "crops/h-floor-source.webp",
+     "source_crop": [
+      0,
+      0,
+      580,
+      577
+     ],
+     "source_caption": "The page, c0079",
+     "render_img": "crops/h-floor-render.webp",
+     "render_caption": "Gaps first, the fit undone: 1.34, named"
+    }
+   ]
+  },
+  {
+   "name": "Round 16",
+   "date": "2026-12-06",
+   "title": "Round 16: the page's shapes, one question before building",
+   "intro": "Spec 0035: every fill, frame, band and badge the page draws, drawn once, where and as large as the page draws it. One decision comes before anything is built: where a shape is placed.",
+   "about": "Round 16: spec 0035 §5, settled before building: may shapes, never text, be placed in the browser under the text, anchored to the lines they hold.",
+   "issues": [
+    {
+     "key": "s35-layer",
+     "kind": "plan",
+     "page": "c0574, c0398",
+     "title": "May the page's shapes be drawn as a layer under the text, each placed round the lines it holds, while the text stays as it is?",
+     "what": "Today each shape is drawn through the Zone that holds its words: a fill as the Zone's background, a frame as the Zone's border. Where the shape's box is not the Zone's box, the shape takes the Zone's shape. A: c0574's round button is drawn as its Zone's fill, a bar across the page. B: c0398's frame round the table is drawn as its Zone's border, so it goes round the heading INGREDIENTS too.",
+     "says": {
+      "checks": "Measured",
+      "often": "What changes"
+     },
+     "checks": "E2E-2, the 231 dev pages: the checks find a shape fault on 65 pages (ground changed 21, frame missing 21, fill drawn as another shape 18, chip drawn plain 13, frame colour lost 9). By eye, 15 of the 30 pages opened had one.",
+     "claude": "Yes. Each shape is drawn once, from its own record, in a layer behind the text. The text stays semantic HTML in its flow (tables, lists, headings), selectable and read as before. Once the browser has laid the text out, each shape is placed round the lines it holds: top and bottom from where those lines are drawn, left and right where the page sets them. The other way is one more kind of anchor for each new case. There are 18 already, and that way still cannot draw a fill down a table's column, a band across three Zones, or a shape that holds no words. ADRs 0002 and 0005 reject text placed by coordinates; this places no text.",
+     "often": "Parsed pages only: a Zone's own fill, border, Title bar and band, and the page's border, stop painting, and the layer paints each shape instead. A shape with no line to anchor to is not drawn. Today's pipeline does not move.",
+     "proposes": "Yes: shapes, never text, are placed in the browser under the text, anchored to the lines they hold.",
+     "source_img": "crops/s35-layer-source.webp",
+     "source_crop": [
+      0,
+      0,
+      1156,
+      360
+     ],
+     "source_caption": "The page: A c0574's button, B c0398's frame round its table",
+     "render_img": "crops/s35-layer-render.webp",
+     "render_caption": "Our render, E2E-2: A a bar across the page, B the frame round the heading too",
+     "decided": {
+      "verdict": "agree",
+      "note": "",
+      "on": "2026-12-06"
+     }
+    }
+   ]
   }
  ],
- "page_stamp": "Spec 0026 · closed · round 14: part two on the panel"
+ "page_stamp": "Spec 0035 · round 16: the page's shapes, one question before building"
 }

@@ -115,6 +115,9 @@ class Anchors:
     the Zone's width — spec 0016, 3b (`_over_top`)."""
     rows: dict[tuple[int, int], Furniture] = field(default_factory=dict)
     lanes: list[tuple[Region, int, Furniture]] = field(default_factory=list)
+    dividers: dict[int, Furniture] = field(default_factory=dict)
+    """A rule down a row's gutter, drawn before the Zone right of it —
+    spec 0028 (`_after_a_gutter`)."""
     between: list[Furniture] = field(default_factory=list)
 
 
@@ -199,11 +202,15 @@ def _same_box(one: BBox, other: BBox, scale: _Scale) -> bool:
 def _frame(item: Furniture, document: Document, counts: dict[BBox, int],
            out: Anchors) -> None:
     box = item.bbox
-    if _area(box) >= PAGE_FRAME:
+    scale = _scale(document)
+    # Spec 0028, §11: the page's border holds the page. A frame as large
+    # with a Zone outside it is a box on the page (c0066's form, its
+    # letterhead above it), drawn as one, or not at all.
+    if _area(box) >= PAGE_FRAME and all(_holds(box, zone.bbox, scale)
+                                        for zone in document.zones if zone.bbox is not None):
         if out.page is None or _area(box) > _area(out.page.bbox):
             out.page = item
         return
-    scale = _scale(document)
     for index, zone in enumerate(document.zones):
         if zone.frame is not None and _same_box(zone.frame, box, scale):
             if counts.get(zone.frame, 0) > 1:
@@ -265,7 +272,16 @@ def _over_top(item: Furniture, document: Document, out: Anchors) -> None:
     where it has one) within 0.01, spans its width within 0.005, and ends
     above its bottom; cut to the Zone's width. A Zone with a fill, Title
     bar or header bar of its own already draws what the page fills behind
-    it, and a table's or a figure's fills are `looks`' and its pixels'."""
+    it, and a table's or a figure's fills are `looks`' and its pixels'.
+
+    **A frame's top strip lies behind what the frame holds first** (spec
+    0028): the Zones of its top row, none of its others below them, and
+    each the width of its own box where the frame holds more than it; not
+    a Zone under the strip where another of the frame stands on it (c0011's
+    PART B strip, the diary's own header row, not the line under it).
+    c0045's sections each open on a teal strip across their box; every
+    Zone in the box took it, a teal bar behind each field, and its width,
+    which pressed the field beside it to a word a line."""
     box = item.bbox
     for index, zone in enumerate(document.zones):
         if (zone.bbox is None or index in out.hatches
@@ -273,10 +289,18 @@ def _over_top(item: Furniture, document: Document, out: Anchors) -> None:
                 or zone.fill is not None or zone.title_fill or zone.header_fill):
             continue
         holder = zone.frame or zone.bbox
-        if (box.left <= holder.left + 0.005 and holder.right - 0.005 <= box.right
+        if not (box.left <= holder.left + 0.005 and holder.right - 0.005 <= box.right
                 and abs(box.top - holder.top) <= 0.01 and box.bottom < holder.bottom):
-            out.bands[index] = replace(item, bbox=BBox(left=holder.left, top=box.top,
-                                                       right=holder.right, bottom=box.bottom))
+            continue
+        mates = [other.bbox for other in document.zones
+                 if other is not zone and other.bbox is not None
+                 and zone.frame is not None and other.frame == zone.frame]
+        if any(other.bottom <= zone.bbox.top for other in mates) or (
+                zone.bbox.top >= box.bottom and any(other.top < box.bottom for other in mates)):
+            continue
+        reach = zone.bbox if mates else holder
+        out.bands[index] = replace(item, bbox=BBox(left=reach.left, top=box.top,
+                                                   right=reach.right, bottom=box.bottom))
 
 
 def _entries(zone: Zone) -> list[BBox]:
@@ -317,8 +341,11 @@ def _vertical(item: Furniture, document: Document, scale: _Scale,
         if region.flow is not Flow.COLUMNS:
             continue
         down = _overlap(box.top, box.bottom, region.top, region.bottom)
+        if down < DOWN * (region.bottom - region.top):
+            continue
         for lane, split in enumerate(region.splits, start=1):
-            if abs(middle - split) <= SPLIT and down >= DOWN * (region.bottom - region.top):
+            if (abs(middle - split) <= SPLIT
+                    or (parsed(document) and _in_gutter(item, region, lane, document, scale))):
                 out.lanes.append((region, lane, item))
                 return
 
@@ -355,6 +382,8 @@ def _vertical(item: Furniture, document: Document, scale: _Scale,
                 and (best is None or gap < best[0])):
             best = (gap, index)
     if best is None:
+        for index in (_after_a_gutter(item, document, scale) if parsed(document) else []):
+            out.dividers[index] = item
         return
     index = best[1]
     zone = document.zones[index]
@@ -364,6 +393,124 @@ def _vertical(item: Furniture, document: Document, scale: _Scale,
         out.title_sides[index] = item
     else:
         out.sides[index] = item
+
+
+def _across(item: Furniture, zone: Zone) -> bool:
+    """Whether a Zone's box runs across a rule down, beside it."""
+    box, held = item.bbox, zone.bbox
+    middle = (box.left + box.right) / 2
+    return (held is not None and held.left < middle < held.right
+            and _overlap(box.top, box.bottom, held.top, held.bottom) > 0)
+
+
+def parsed(document: Document) -> bool:
+    """Whether the parser read the page (`adapter.ENGINE`): arm D2's. Spec
+    0028's dividers are D2's alone, and today's pipeline stays as it is."""
+    return any(cell.readings and cell.readings[0].engine == ENGINE
+               for zone in document.zones
+               for cell in [line for block in zone.blocks for line in block.lines]
+               + [c for row in zone.rows for c in row.cells]
+               + [c for pair in zone.pairs for c in (pair.label, pair.value)])
+
+
+def _twinned(item: Furniture, document: Document, scale: _Scale) -> bool:
+    """Whether a rule down faces another across a strip no Zone stands in,
+    within `SIDE` of it, the two along `ALONG` of each other: the sides of
+    two boxes the page draws side by side, not a line between two parts —
+    spec 0028. c0153's C7 and C8 boxes stand 18 pixels apart, found as one
+    frame round the row; each inner side drawn as a divider pressed C8's
+    value under C7's."""
+    box = item.bbox
+    near = SIDE * scale.body / scale.x
+    for other in document.furniture:
+        if other is item or other.kind != "rule" or not other.vertical:
+            continue
+        o = other.bbox
+        if not 0 < abs((o.left + o.right) - (box.left + box.right)) / 2 <= near:
+            continue
+        along = _overlap(box.top, box.bottom, o.top, o.bottom)
+        if along < ALONG * min(box.bottom - box.top, o.bottom - o.top):
+            continue
+        left, right = min(box.right, o.right), max(box.left, o.left)
+        if not any(z.bbox is not None and z.bbox.right > left and z.bbox.left < right
+                   and _overlap(box.top, box.bottom, z.bbox.top, z.bbox.bottom) > 0
+                   for z in document.zones):
+            return True
+    return False
+
+
+def _in_gutter(item: Furniture, region: Region, lane: int, document: Document,
+               scale: _Scale) -> bool:
+    """Whether a rule down stands in the gutter before a `columns` Region's
+    `lane`: every Zone of the Region beside it ends left of it in the lanes
+    before, and starts right of it in the lanes from `lane` on — spec 0028.
+    A divider is where the page draws it, between the lanes' type, however
+    far from the split: c0366's and c0486's, 3 and 5 hundredths of the
+    page left of where the right lane's type begins, were drawn on no
+    lane."""
+    box, slack = item.bbox, 1 / scale.x
+    middle = (box.left + box.right) / 2
+    if _twinned(item, document, scale):
+        return False
+    beside = [z.bbox for z in document.zones if z.bbox is not None and region.holds(z.bbox)
+              and _overlap(box.top, box.bottom, z.bbox.top, z.bbox.bottom) > 0]
+    before = [b for b in beside if region.lane_of(b) < lane]
+    after = [b for b in beside if region.lane_of(b) >= lane]
+    return (bool(before) and bool(after)
+            and all(b.right <= middle + slack for b in before)
+            and all(b.left >= middle - slack for b in after))
+
+
+def _after_a_gutter(item: Furniture, document: Document, scale: _Scale) -> list[int]:
+    """The Zones a rule down is drawn before, as the divider between them
+    and the Zones beside them on their left — spec 0028. A rule is drawn so
+    in the gutter of a row of Zones, through none: before each first Zone
+    right of it in a row that holds a Zone left of it too, each lying along
+    it over `ALONG` of its own height, where the rows it parts run along
+    `ALONG` of it. A rule down a Zone's side within `SIDE` of its ink is
+    its side bar; one in a row's gutter stands as far from the type as the
+    page sets it. c0075's heading and c0049's each draw two short rules
+    between three columns, the title centred between them; c0135's receipt
+    between DATE, TIME, TILL and STORE. A rule down two rows (c0075's,
+    beside two lines either side) is drawn beside each."""
+    box, slack = item.bbox, 1 / scale.x
+    zones = [(index, zone, zone.bbox) for index, zone in enumerate(document.zones)
+             if zone.bbox is not None]
+    if any(_across(item, zone) for _, zone, _ in zones) or _twinned(item, document, scale):
+        return []
+    beside = [(index, zone, held) for index, zone, held in zones
+              if _overlap(box.top, box.bottom, held.top, held.bottom) > 0]
+    lefts = [(zone, held) for _, zone, held in beside if held.right <= box.left + slack]
+    rows = {zone.band for zone, _ in lefts}
+    rights = [(index, zone, held) for index, zone, held in beside
+              if zone.band in rows and held.left >= box.right - slack]
+    out, spans = [], []
+    for index, zone, held in rights:
+        if zone.kind in (Kind.TABLE, Kind.FIGURE) or _overlap(
+                box.top, box.bottom, held.top, held.bottom) < ALONG * (held.bottom - held.top):
+            continue
+        if any(other.band == zone.band and near.right <= held.left
+               for _, other, near in rights):
+            continue
+        out.append(index)
+        spans.append((held.top, held.bottom))
+    spans += [(held.top, held.bottom) for zone, held in lefts
+              if zone.band in {document.zones[i].band for i in out}]
+    reach = _covered_span([(max(top, box.top), min(bottom, box.bottom)) for top, bottom in spans])
+    return out if out and reach >= ALONG * (box.bottom - box.top) else []
+
+
+def _covered_span(spans: list[tuple[float, float]]) -> float:
+    """How much of a line the spans cover, overlaps counted once."""
+    total, reach = 0.0, None
+    for start, end in sorted(spans):
+        if reach is None or start > reach:
+            total += max(0.0, end - start)
+            reach = end
+        elif end > reach:
+            total += end - reach
+            reach = end
+    return total
 
 
 LAST = -1

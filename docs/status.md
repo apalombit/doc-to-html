@@ -1,52 +1,87 @@
-# Status — 2026-11-22 (**spec 0026, the milestone's first half (D2 on the panel), closed (#49, branch `milestone`); next, spec 0027: the panel's remaining causes, decided by Alessandro**)
+# Status — 2026-12-07 (**the standard conversion workflow: arm D2 with spec 0035's shapes and spec 0036's widths, the default of both entry points; branch `layout` merged to `main` by PR; next not decided**)
 
 **Live document.** This is where the project actually is. When it goes stale,
-rewrite it; do not add a banner and leave it. Rewritten 2026-11-22, when
-spec 0026 closed. Before that: the same day, when spec 0025 (the page's
+rewrite it; do not add a banner and leave it. Its head was rewritten
+2026-12-07, when Alessandro made spec 0035's shipped steps the standard
+workflow. **Below "Reading order", it still stands at 2026-11-22**: specs
+0027 to 0035 are recorded in their own files and in `CLAUDE.md`'s
+timeline, not here yet. Before that it was rewritten 2026-11-22, when
+spec 0026 closed; the same day, when spec 0025 (the page's
 skeleton, #48) and spec 0024 (L5's first phase on D2, #47) closed; 2026-10-23 (`S14-sweep` the baseline),
 2026-10-24 (the level-up plan, [`level-up.md`](level-up.md) §8),
 2026-10-30 (the corpus, spec 0020), 2026-11-07 (L2, spec 0021) and
 2026-11-09 (L3, spec 0022; P1, spec 0023; P2 decided: take D2).
 
-**In plain words.** A page picture goes through GLM-OCR, a small local
-document parser, which finds the blocks and reads their text. Our code
-turns that into the IR, measures the looks from the pixels and draws the
-HTML. Spec 0024 mended our side of that. Spec 0025 rebuilt the step that
-arranges the blocks, top-down: the page is first cut into its parts
-(drawn boxes, gaps, the parser's order and roles, checked against each
-other), then grouped inside each part and drawn from that tree. Each
-part a grid is read once more by the parser as a table, and a table's
-cells are drawn at one size per role. Judged on 20 random dev pages, 8
-better, c0198 mixed, none worse.
+## The standard conversion workflow — Alessandro, 2026-12-07
 
-Spec 0026 then ran D2 over the 41 panel pages, which no one has tuned
-on, against `L5-D2-L3`: 17 better, 9 the same, 5 mixed, 10 worse, and
-the code was kept. Three of the worse pages' causes were mended on dev
-pages first:
-- a row printed larger keeps its size in a table;
-- a sentence going on keeps its line's size;
-- a grid of drawn cards: parted by the cards' edges, their outline no
-  box, a row of cards drawn at one height.
+**Every conversion is arm D2, drawn with spec 0035's shapes and spec
+0036's widths. Use it, and only it, for any conversion, redraw or review
+from now on.** It is the default of `doc-to-html convert` and
+`tools/batch.py`; `--arm today` takes the old pipeline.
 
-Run again, the panel moved 7 pages: 4 better, 1 mixed, none worse.
-What is left is spec 0026's "What is left on the panel", worst page
-first:
-- a grid of cards with no drawn box, which the parser reads column by
-  column (c0456);
-- a grid read across cards;
-- sizes in prose;
-- a box measured differently once regrouped;
-- the reader's row read as one cell;
-- one-offs.
+1. **Read.** GLM-OCR parses the page, locally:
+   `python tools/batch.py <label> --pages dev`, or one page with
+   `doc-to-html convert <image> -o <out>`.
+2. **Build and measure.** `parser_first` turns the regions into the IR
+   and measures the looks. Since spec 0035 the finder splits an area of
+   two touching colours into two fills and takes only a round shape as a
+   disc (step 1), and it finds the paper a page is printed on where the
+   page lies on a desk of another colour (`Document.paper`, step 2's
+   first half).
+3. **Draw.** `render` lays the text out as before. On a parsed page it
+   then draws every fill and frame the page draws, once each, in a layer
+   under the text. Each shape is anchored to the lines it holds
+   (`shapes.layer`, `render.SHAPES_JS`, step 1). The paper is drawn by
+   that layer. A part beside others is as wide as the page draws it, the
+   page's gap after it (`render._band`, spec 0036).
+4. **Check.** A word's ground is the paint under it in the browser
+   (`projection.paintedUnder`, `groundUnder`, step 0).
 
-**Next — decided 2026-11-22** (Alessandro, round 14: "Ok close here
-and move on"): **spec 0027**, the panel's remaining causes, the worst
-page first. The first is the undrawn card grid, measured offline before
-anything changes. Each cause is mended on dev pages first, and nothing
-is run on the panel until he names it. Its prompt is
-[spec 0026](specs/0026-milestone-panel.md)'s "The prompt for the next
-session". **The vault is not for now.** The rest of spec 0025's §7
-stays parked until he names it.
+None of it has a flag: on for every page the parser read
+(`furnish.parsed`), off for every other. To redraw with no model:
+`tools/d2.py <label> --pages dev --regions E2E-2 --jobs 4` (keep
+`debug/runs/E2E-2/`, all 231 dev pages converted end to end at
+`b97acbf`). Every change from here is measured against a redraw at the
+commit before it.
+
+**Today's pipeline is not the workflow.** That is `tools/iterate.sh`
+and `--arm today` on either entry point. It is kept only so the replay
+of `s14-result/` stays 21 of 21.
+
+**What spec 0035 measured**, by eye against `E2E-2` (its §10):
+- **The paper**, on the 21 pages it is found on: 10 better, 11 the
+  same, none worse.
+- **The layer**, 40 random moved pages: 7 better, 22 the same, 2 mixed,
+  9 worse. Seven of the nine worse are pages where the render sets the
+  text somewhere other than the page does, and the shapes follow the
+  text there.
+
+**Spec 0036**, the first step on the text's placement: a part beside
+others is drawn as wide as the page draws it. 20 random moved pages: 7
+better, 9 the same, 1 mixed, 3 worse. What is left on placement is its
+"What is left". **Next is not decided.**
+
+## Since 2026-11-22, in one line each
+
+- **0027**, the panel's remaining causes (#50, branch `causes`): closed
+  2026-11-23 with no panel run.
+- **0028**, the whole page's layout first (branch `layout`): mended on
+  dev outcome by outcome, 2026-11-23 to 2026-11-29.
+- **0029**, the page's height as a budget: shipped 2026-11-29.
+- **0030**, each part in the room the page gives it: shipped 2026-11-29.
+- **0031**, tables as the page sets them: shipped 2026-11-30.
+- **0032**, a cell in the lines the page prints it in: shipped 2026-12-01.
+- **0033**, a stack's digits misread in place: shipped 2026-12-01.
+- **0034**, a line set in its columns: shipped 2026-12-01.
+- **`E2E-2`**: all 231 dev pages converted end to end at `b97acbf`, 30
+  reviewed by eye; four groups of fault. Alessandro chose the first,
+  what the page draws.
+- **0035**, the page's shapes: step 0, step 1 and the paper shipped
+  2026-12-06 (`4166104`). The margins from the type and step 3 were set
+  aside on his word.
+- **0036**, a part beside others as wide as the page draws it: shipped
+  2026-12-07. D2 made the default of both entry points the same day, and
+  `layout` merged to `main` by pull request.
 
 Reading order for a fresh session:
 1. `CLAUDE.md`'s **READ THIS FIRST**;
@@ -55,7 +90,10 @@ Reading order for a fresh session:
 3. this file;
 4. [`level-up.md`](level-up.md)'s Gist, §6 and §8: the plan from
    2026-10-24, and what comes next;
-5. [`specs/0026-milestone-panel.md`](specs/0026-milestone-panel.md)'s
+5. [`specs/0035-shapes-as-the-page-draws-them.md`](specs/0035-shapes-as-the-page-draws-them.md)'s
+   §10: what the standard workflow's shapes do, and what is set aside;
+   then specs 0034 back to 0028, each one's outcome;
+   [`specs/0026-milestone-panel.md`](specs/0026-milestone-panel.md)'s
    "Outcome — the spec": D2 on the panel, part two, what is left;
    [`specs/0025-page-skeleton.md`](specs/0025-page-skeleton.md)'s
    "Outcome — the spec": the skeleton, what it fixed;
@@ -77,10 +115,10 @@ If you are going to look at output — and you should — use the
 **`visual-review` skill**.
 
 **Branches.** `main`, `develop`, `level-up`, `poc-parser-first`, `l5`,
-`skeleton` and `milestone` are on the remote. D2 lives on
-**`milestone`**, cut from `skeleton`; **`main` was fast-forwarded to
-`milestone` on 2026-11-22**, as at each close (round 10), so the
-landing page shows the current code.
+`skeleton` and `milestone` are on the remote. **D2 lived on `layout`**,
+cut from `causes`, which was cut from `milestone`; on 2026-12-07 it was
+pushed and merged into `main` by pull request, so `main` is the standard
+workflow.
 `develop` and `level-up` stay where they were; `scaffold` is retired
 into `develop`.
 

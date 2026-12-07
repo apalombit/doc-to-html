@@ -28,6 +28,7 @@ from doc_to_html.ir import (
     Document,
     Kind,
     Reading,
+    Role,
     Row,
     RowRole,
     Source,
@@ -1104,3 +1105,44 @@ class TestTypeIsDrawnAtThePagesSize:
                          title_sizes(rectified.plain, zones)))
         assert sizes["The Castleton Chronicle"] is not None
         assert sizes["The Castleton Chronicle"] > 2.5
+
+
+class TestALineTheCropsEdgeCuts:
+    """Spec 0028 — c0063's title under a line whose foot ends inside the
+    title's crop padding: the 4-pixel sliver was measured as the Title,
+    below `SMALLEST_EM`, and the title kept the house size."""
+
+    @staticmethod
+    def letters(page: np.ndarray, top: int, height: int, left: int, right: int) -> None:
+        """A row of L-shaped letters, `height` tall, dark on the paper."""
+        for x in range(left, right, 12):
+            page[top:top + height, x:x + 2] = 20
+            page[top + height - 2:top + height, x:x + 8] = 20
+
+    def page(self) -> tuple[np.ndarray, list[Zone]]:
+        page = np.full((400, 800, 3), 255, np.uint8)
+        # The line above, its foot in the title's crop padding (rows 104-107;
+        # the title's box starts at 108).
+        self.letters(page, 96, 12, 80, 480)
+        self.letters(page, 115, 20, 80, 480)       # the title, twice the body
+        for top in range(200, 300, 20):            # the body
+            self.letters(page, top, 10, 80, 720)
+        zones = [Zone(kind=Kind.PROSE, role=Role.BODY, bbox=BBox(0.1, 0.22, 0.6, 0.255),
+                      band=0, column=0),
+                 Zone(kind=Kind.PROSE, role=Role.BODY, bbox=BBox(0.1, 0.27, 0.6, 0.35),
+                      title="The title", band=1, column=0),
+                 Zone(kind=Kind.PROSE, role=Role.BODY, bbox=BBox(0.1, 0.5, 0.9, 0.75),
+                      band=2, column=0)]
+        return page, zones
+
+    def test_the_title_is_measured_on_its_own_line(self) -> None:
+        from doc_to_html.style import title_sizes
+        page, zones = self.page()
+        assert title_sizes(page, zones)[1] == 2.0
+
+    def test_a_line_the_edge_does_not_cut_is_kept(self) -> None:
+        from doc_to_html.style import title_sizes
+        page, zones = self.page()
+        page[96:108] = 255
+        self.letters(page, 90, 12, 80, 480)        # ending above the crop
+        assert title_sizes(page, zones)[1] == 2.0

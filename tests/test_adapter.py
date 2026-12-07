@@ -96,6 +96,22 @@ class TestTables:
         assert [(c.text, [b.text for b in c.below]) for c in row.cells] == [
             ("PATIENT", ["Tomasz Wiśniewski"]), ("Net pay", ["£2,998.74"])]
 
+    def test_a_total_read_as_one_cell_puts_its_amount_in_the_column(self) -> None:
+        # Spec 0027, cause 7: c0185's `Net total £39,857.00` across the schedule.
+        rows = rows_of("<table><tr><td>1</td><td>Skirting</td><td>710.40</td></tr>"
+                       "<tr><td>2</td><td>Paint</td><td>1,648.50</td></tr>"
+                       "<tr><td colspan=\"3\">Net total £39,857.00</td></tr>"
+                       "<tr><td colspan=\"3\">Subtotal(4lines)12.30</td></tr></table>")
+        assert [[c.text for c in r.cells] for r in rows[2:]] == [
+            ["Net total", "", "£39,857.00"], ["Subtotal(4lines)", "", "12.30"]]
+        assert rows[2].cells[0].span == (1, 2)
+
+    def test_a_section_row_over_amounts_stays_one_cell(self) -> None:
+        rows = rows_of("<table><tr><td>Skirting</td><td>710.40</td></tr>"
+                       "<tr><td>Paint</td><td>1,648.50</td></tr>"
+                       "<tr><td colspan=\"2\">Phase 2</td></tr></table>")
+        assert [c.text for c in rows[2].cells] == ["Phase 2", ""]
+
 
 class TestGroups:
     def test_a_column_stack_is_one_group_and_a_far_line_is_not(self) -> None:
@@ -207,6 +223,24 @@ class TestDocument:
 
     def test_an_empty_region_is_dropped(self) -> None:
         assert regions_of([region(0, "text", (1, 1, 2, 2), "  ")]) == []
+
+    def test_a_region_of_text_read_as_an_empty_code_block_is_a_picture(self) -> None:
+        # Spec 0027, cause 3: c0191's logo labelled `header`, c0366's
+        # `paragraph_title`; the reader saw no text and wrote an empty fence.
+        found = regions(region(0, "header", (35, 54, 85, 146), "```markdown\n\n```"),
+                        region(1, "paragraph_title", (100, 200, 300, 260), "```markdown\n```"),
+                        region(2, "algorithm", (100, 300, 900, 400), "```python\nx = 1\n```"))
+        assert [r.label for r in found] == ["header_image", "image", "algorithm"]
+        assert document_of([region(1, "paragraph_title", (100, 200, 300, 260),
+                                   "```markdown\n\n```")], SOURCE).zones[0].kind is Kind.FIGURE
+
+    def test_a_code_blocks_fences_are_not_printed_lines(self) -> None:
+        # Spec 0030, step 4: c0024's snippets drew ```c above their code.
+        found = regions(region(0, "algorithm", (100, 300, 900, 400),
+                               "```c\ni = 1\nwhile i < 10:\n    i += 3\n```"),
+                        region(1, "text", (100, 500, 900, 600), "Use ``` to fence code."))
+        assert found[0].lines == ["i = 1", "while i < 10:", "i += 3"]
+        assert found[1].lines == ["Use ``` to fence code."]
 
 
 def texts_of(zone: object) -> list[str]:

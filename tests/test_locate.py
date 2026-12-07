@@ -512,3 +512,300 @@ class TestOnAPicture:
         locate.locate(image, two)
         assert ([c.bbox for c in one.zones[0].blocks[0].lines]
                 == [c.bbox for c in two.zones[0].blocks[0].lines])
+
+
+class TestACellFoundAsAStackOfLines:
+    """Spec 0032, step 1: tesseract reads a row of cells a line at a time,
+    so a cell printed in two lines is no one run of words."""
+
+    def week(self) -> tuple[Zone, list[Word]]:
+        """c0442's calendar: each day's number over its event, the numbers
+        read first across the row, the events after."""
+        zone = table((RowRole.DATA, ["2Bank clearing", "3Council meeting"]))
+        found = [word("2", 10, 20, 1), word("3", 200, 20, 1),
+                 word("Bank", 10, 34, 2), word("clearing", 50, 34, 2),
+                 word("Council", 200, 34, 2), word("meeting", 260, 34, 2)]
+        return zone, found
+
+    def test_each_line_is_found_under_the_one_before(self) -> None:
+        zone, found = self.week()
+        runs: list[tuple[int, int] | None] = [None, None]
+        assert place(zone, found, runs) == [None, None]
+        boxes, stacks = locate._from_stack(zone, found, [None, None], runs)
+        assert boxes == [at(10, 20, 114, 44), at(200, 20, 316, 44)]
+        assert stacks == {0: [0, 2, 3], 1: [1, 4, 5]}
+
+    def test_a_word_another_cell_holds_is_not_taken(self) -> None:
+        zone, found = self.week()
+        held = at(0, 15, 120, 50)
+        assert locate._from_stack(zone, found, [None, held], [None, None])[0][0] is None
+
+    def test_two_places_as_good_leave_the_cell_where_it_was(self) -> None:
+        zone = table((RowRole.DATA, ["2Bank clearing"]))
+        found = [word("2", 10, 20, 1), word("2", 200, 20, 1),
+                 word("Bank", 10, 34, 2), word("clearing", 50, 34, 2),
+                 word("Bank", 200, 34, 2), word("clearing", 240, 34, 2)]
+        assert locate._from_stack(zone, found, [None], [None])[0] == [None]
+
+    def test_a_cell_placed_on_its_label_alone_takes_its_value(self) -> None:
+        """c0065's `1 APPLICANT LAST NAME` over `HOLLOWAY`, read beside the
+        next field's label, so its run is the label alone."""
+        zone = table((RowRole.DATA, ["1 APPLICANT LAST NAME HOLLOWAY", "2 FIRST NAME DESMOND"]))
+        found = [word("1", 10, 20, 1), word("APPLICANT", 20, 20, 1),
+                 word("LAST", 100, 20, 1), word("NAME", 140, 20, 1),
+                 word("2", 200, 20, 1), word("FIRST", 210, 20, 1), word("NAME", 260, 20, 1),
+                 word("HOLLOWAY", 10, 34, 2), word("DESMOND", 200, 34, 2)]
+        runs: list[tuple[int, int] | None] = [None, None]
+        boxes = place(zone, found, runs)
+        assert boxes[0] == at(10, 20, 172, 30)
+        boxes, _ = locate._from_stack(zone, found, boxes, runs)
+        assert boxes == [at(10, 20, 172, 44), at(200, 20, 292, 44)]
+
+    def test_a_prose_line_no_run_placed_is_found_as_a_stack(self) -> None:
+        """c0532's `Pier 9 Hall, Seattle`, printed in two lines, as spec
+        0031's `_from_parts` found it."""
+        found = [word("Pier", 10, 20, 1), word("9", 50, 20, 1), word("Hall,", 66, 20, 1),
+                 word("Seattle", 10, 34, 2)]
+        boxes, _ = locate._from_stack(prose("Pier 9 Hall, Seattle"), found, [None], [None])
+        assert boxes == [at(10, 20, 106, 44)]
+
+    def test_a_word_another_cell_holds_opens_the_stack_and_is_left_out(self) -> None:
+        """c0532's `VENUE`, the label line's, over `Pier 9 Hall,` and
+        `Seattle`: the cell is the two lines under it."""
+        found = [word("VENUE", 10, 6, 0), word("Pier", 10, 20, 1), word("9", 50, 20, 1),
+                 word("Hall,", 66, 20, 1), word("Seattle", 10, 34, 2)]
+        held = at(0, 4, 200, 17)
+        boxes, stacks = locate._from_stack(prose("VENUE Pier 9 Hall, Seattle"), found,
+                                           [None, held], [None, None])
+        assert boxes[0] == at(10, 20, 106, 44)
+        assert stacks[0] == [1, 2, 3, 4]
+
+    def test_a_word_another_cell_holds_under_the_first_line_rules_it_out(self) -> None:
+        """c0328's `Mrs P.` inside a box drawn too wide for its neighbour:
+        `LANDLORD` over `Whitcombe` alone is not the cell."""
+        zone = table((RowRole.DATA, ["LANDLORD Mrs P. Whitcombe"]))
+        found = [word("LANDLORD", 10, 20, 1), word("Mrs", 10, 34, 2), word("P.", 42, 34, 2),
+                 word("Whitcombe", 66, 34, 2)]
+        held = at(0, 30, 60, 50)
+        assert locate._from_stack(zone, found, [None, held], [None, None])[0][0] is None
+
+    def test_a_line_does_not_run_on_over_a_column_gap(self) -> None:
+        """c0075's `(c) Check here if the` over `qualifying person`, beside
+        the next column's `(d) Qualified`, which it took for its own
+        `qualifying`: the stack stops at the gap, in its own column."""
+        zone = table((RowRole.DATA, ["Check here if the qualifying person"]))
+        found = [word("Check", 10, 20, 1), word("here", 58, 20, 1), word("if", 98, 20, 1),
+                 word("the", 122, 20, 1), word("Qualified", 220, 20, 1),
+                 word("person", 10, 34, 2)]
+        boxes, _ = locate._from_stack(zone, found, [None], [None])
+        assert boxes == [at(10, 20, 146, 44)]
+
+    def test_a_digit_read_as_a_letter_is_misread(self) -> None:
+        """Spec 0033: c0052's `A5 CITY` over `Marrowfield`, its `5` read
+        as `s` in small type."""
+        zone = table((RowRole.DATA, ["A5 CITYMarrowfield"]))
+        found = [word("as", 10, 20, 1), word("city", 34, 20, 1),
+                 word("Marrowfield", 10, 34, 2)]
+        boxes, _ = locate._from_stack(zone, found, [None], [None])
+        assert boxes == [at(10, 20, 98, 44)]
+
+    def test_a_digit_read_as_another_rules_it_out(self) -> None:
+        zone = table((RowRole.DATA, ["A5 CITYMarrowfield"]))
+        found = [word("A6", 10, 20, 1), word("city", 34, 20, 1),
+                 word("Marrowfield", 10, 34, 2)]
+        assert locate._from_stack(zone, found, [None], [None])[0] == [None]
+
+    def test_a_cell_the_grid_boxed_from_ink_is_found_as_a_stack(self) -> None:
+        """Spec 0033: c0065's `3 DATE OF BIRTH 08/14/1987`, boxed on its
+        label line alone from the ink where its row and column cross."""
+        zone = table((RowRole.DATA, ["3 DATE OF BIRTH 08/14/1987"]))
+        found = [word("3", 10, 20, 1), word("DATE", 18, 20, 1), word("OF", 58, 20, 1),
+                 word("BIRTH", 82, 20, 1), word("08141987", 10, 34, 2)]
+        boxes, _ = locate._from_stack(zone, found, [at(10, 20, 122, 30)], [None])
+        assert boxes == [at(10, 20, 122, 44)]
+
+
+class TestDigitsMisread:
+    """Spec 0033: a stack's digits agree with the Cell's, a character
+    misread in place allowed."""
+
+    def test_the_same_digits(self) -> None:
+        assert locate._misread("a7dateofbirth03191988", "a7dateofbirth03191988")
+
+    def test_a_digit_read_as_a_letter(self) -> None:
+        assert locate._misread("a7dateofbirth03191988", "atdateofbirth03191988")
+        assert locate._misread("a5citymarrowfield", "ascitymarrowfield")
+
+    def test_a_letter_read_as_a_digit(self) -> None:
+        """c0065's `TEST` read as `ils1`."""
+        assert locate._misread("5testdate10242026", "5ils1date10242026")
+
+    def test_a_digit_read_as_another(self) -> None:
+        assert not locate._misread("2240", "2420")
+
+    def test_a_digit_dropped(self) -> None:
+        """c0312's `9. Termination.` is not `termination the`."""
+        assert not locate._misread("9termination", "terminationthe")
+
+    def test_a_digit_added(self) -> None:
+        assert not locate._misread("termination", "9termination")
+
+
+class TestACellCutAtItsPrintedLines:
+    """Spec 0032, step 2: a table cell placed on two printed lines is cut
+    where the page breaks it, each line after the first a `Cell.below`."""
+
+    def test_a_label_glued_to_its_value_is_cut_between_them(self) -> None:
+        """c0052's `A1 FIRST NAME AND MIDDLE INITIALCorinne M.`"""
+        found = [word("A1", 10, 20, 1), word("FIRST", 30, 20, 1), word("INITIAL", 80, 20, 1),
+                 word("Corinne", 10, 34, 2), word("M.", 70, 34, 2)]
+        pieces = locate._in_lines(cell("A1 FIRST INITIALCorinne M."), found)
+        assert pieces is not None
+        assert [p.text for p in pieces] == ["A1 FIRST INITIAL", "Corinne M."]
+        assert [p.bbox for p in pieces] == [at(10, 20, 136, 30), at(10, 34, 86, 44)]
+
+    def test_a_bracket_opens_the_line_after_a_glued_cut(self) -> None:
+        """c0052's `A9 DAYTIME TELEPHONE(502) 555-0136`."""
+        found = [word("TELEPHONE", 10, 20, 1), word("(502)", 10, 34, 2), word("555", 60, 34, 2)]
+        pieces = locate._in_lines(cell("TELEPHONE(502) 555"), found)
+        assert pieces is not None
+        assert [p.text for p in pieces] == ["TELEPHONE", "(502) 555"]
+
+    def test_one_printed_line_is_not_cut(self) -> None:
+        found = [word("Oil", 10, 20, 1), word("level", 40, 20, 1)]
+        assert locate._in_lines(cell("Oil level"), found) is None
+
+    def test_a_run_wrapping_into_another_column_is_not_cut(self) -> None:
+        found = [word("Total", 200, 20, 1), word("due", 10, 34, 2)]
+        assert locate._in_lines(cell("Total due"), found) is None
+
+
+class TestALineSetInColumns:
+    """Spec 0034: where the page steps across a gap to a column, the line
+    is set in columns (`Cell.tabs`), not as one run of words."""
+
+    @staticmethod
+    def lines(*texts: str, kind: str = "paragraph", alone: bool = True) -> Zone:
+        blocks = ([Block(kind=kind, lines=[cell(t)]) for t in texts] if alone
+                  else [Block(kind=kind, lines=[cell(t) for t in texts])])
+        return Zone(kind=Kind.PROSE, bbox=at(0, 0, SIDE, SIDE), complete=True, blocks=blocks)
+
+    @staticmethod
+    def placed(zone: Zone, *rows: list[Word]) -> dict[int, list[Word]]:
+        cells = [line for block in zone.blocks for line in block.lines]
+        for line, words in zip(cells, rows):
+            line.bbox = BBox(min(w.box.left for w in words), min(w.box.top for w in words),
+                             max(w.box.right for w in words), max(w.box.bottom for w in words))
+        return {id(line): words for line, words in zip(cells, rows)}
+
+    def test_labels_whose_values_start_in_one_column(self) -> None:
+        """probe_email's `From`, `To` and `Cc`."""
+        zone = self.lines("From Sofia Lindqvist", "To Giulia Marchetti", "Cc Ben Adeyemi")
+        words = self.placed(zone, [word("From", 10, 20, 1), word("Sofia", 70, 20, 1),
+                                   word("Lindqvist", 118, 20, 1)],
+                            [word("To", 10, 40, 2), word("Giulia", 70, 40, 2),
+                             word("Marchetti", 126, 40, 2)],
+                            [word("Cc", 10, 60, 3), word("Ben", 70, 60, 3),
+                             word("Adeyemi", 102, 60, 3)])
+        locate._tabs([(zone, words)])
+        assert [block.lines[0].tabs for block in zone.blocks] == [
+            ((5, 70 / SIDE),), ((3, 70 / SIDE),), ((3, 70 / SIDE),)]
+
+    def test_a_gap_no_other_line_shares_is_no_column(self) -> None:
+        zone = self.lines("From Sofia", "To Giulia")
+        words = self.placed(zone, [word("From", 10, 20, 1), word("Sofia", 70, 20, 1)],
+                            [word("To", 10, 40, 2), word("Giulia", 120, 40, 2)])
+        locate._tabs([(zone, words)])
+        assert [block.lines[0].tabs for block in zone.blocks] == [None, None]
+
+    def test_a_hanging_number(self) -> None:
+        """c0281's `1.` before `Main roof.`, the item's next line under
+        `Main roof.`"""
+        zone = self.lines("1. Main roof", "tiles, probably", alone=False)
+        words = self.placed(zone, [word("1.", 10, 20, 1), word("Main", 40, 20, 1),
+                                   word("roof", 76, 20, 1)],
+                            [word("tiles,", 40, 34, 2), word("probably", 92, 34, 2)])
+        locate._tabs([(zone, words)])
+        assert zone.blocks[0].lines[0].tabs == ((3, 40 / SIDE),)
+        assert zone.blocks[0].lines[1].tabs is None
+
+    def test_an_item_of_two_printed_lines_hangs(self) -> None:
+        """c0281's items reach `locate` as one Cell of four printed lines."""
+        zone = self.lines("1. Main roof tiles")
+        words = self.placed(zone, [word("1.", 10, 20, 1), word("Main", 40, 20, 1),
+                                   word("roof", 76, 20, 1), word("tiles", 40, 34, 2)])
+        locate._tabs([(zone, words)])
+        assert zone.blocks[0].lines[0].tabs == ((3, 40 / SIDE),)
+
+    def test_a_paragraph_lines_are_not_compared(self) -> None:
+        """A justified line's wide spaces fall where they fall."""
+        zone = self.lines("Every business that", "makes something must", "answer a plain",
+                          alone=False)
+        words = self.placed(zone, [word("Every", 10, 20, 1), word("business", 70, 20, 1)],
+                            [word("makes", 10, 34, 2), word("something", 70, 34, 2)],
+                            [word("answer", 10, 48, 3), word("plain", 70, 48, 3)])
+        locate._tabs([(zone, words)])
+        assert all(line.tabs is None for line in zone.blocks[0].lines)
+
+    def test_a_monospaced_word_space_is_no_step(self) -> None:
+        """c0008's `Tax year` and `THE REVENUE`: a monospaced space is a
+        letter wide, and two first words of one length line up."""
+        zone = self.lines("Tax year 6 April", "THE REVENUE OFFICE")
+        words = self.placed(zone, [word("Tax", 10, 20, 1), word("year", 42, 20, 1),
+                                   word("6", 82, 20, 1), word("April", 98, 20, 1)],
+                            [word("THE", 10, 40, 2), word("REVENUE", 42, 40, 2),
+                             word("OFFICE", 106, 40, 2)])
+        locate._tabs([(zone, words)])
+        assert [block.lines[0].tabs for block in zone.blocks] == [None, None]
+
+    def test_a_word_is_never_cut(self) -> None:
+        """tesseract reads c0409's `Environnement` as `E` and `nvironnement`."""
+        line = cell("Environnement")
+        locate._tabbed(line, [[word("E", 10, 20, 1)], [word("nvironnement", 30, 20, 1)]])
+        assert line.tabs is None
+
+    def test_the_render_starts_each_part_where_the_page_does(self) -> None:
+        zone = self.lines("1. Main roof", "tiles, probably", alone=False)
+        zone.blocks[0].lines[0].bbox = at(10, 20, 112, 30)
+        zone.blocks[0].lines[1].bbox = at(40, 34, 160, 44)
+        zone.blocks[0].lines[0].tabs = ((3, 40 / SIDE),)
+        page = Document(source=Source(path="p.png", sha256="0", width=SIDE, height=SIDE),
+                        zones=[zone])
+        drawn = render(page)
+        assert "padding-left:30px;text-indent:-30px" in drawn
+        assert ('<span style="display:inline-block;text-indent:0;box-sizing:border-box;'
+                'padding-right:.3em;min-width:30px">1. </span>Main roof') in drawn
+        assert Document.from_json(page.to_json()).zones[0].blocks[0].lines[0].tabs \
+            == ((3, 40 / SIDE),)
+        assert page.to_json().count('"tabs"') == 1
+
+    def test_a_glyph_tesseract_did_not_read_is_no_gap(self) -> None:
+        """c0024's `total = 0`: the `=` stands in the gap, mid-height."""
+        ink = np.zeros((SIDE, SIDE), bool)
+        row = [word("total", 10, 20, 1), word("0", 80, 20, 1)]
+        assert locate._gapped(row, None, locate._blank(ink)) is not None
+        ink[24:26, 60:70] = True
+        assert locate._gapped(row, None, locate._blank(ink)) is None
+
+    def test_leader_dots_on_the_baseline_leave_the_gap_blank(self) -> None:
+        ink = np.zeros((SIDE, SIDE), bool)
+        ink[29, 60:70:3] = True
+        assert locate._blank(ink)(word("Name", 10, 20, 1), word("Amelia", 80, 20, 1))
+
+    def test_leader_dots_go_with_the_part_before(self) -> None:
+        """c0029's `Name ..... Amelia Stirling`: tesseract reads no dots."""
+        line = cell("Name ..... Amelia Stirling")
+        locate._tabbed(line, [[word("Name", 10, 20, 1)],
+                              [word("Amelia", 200, 20, 1), word("Stirling", 254, 20, 1)]])
+        assert line.tabs == ((11, 200 / SIDE),)
+
+    def test_a_line_alone_is_drawn_as_a_row(self) -> None:
+        zone = self.lines("Name Amelia")
+        zone.blocks[0].lines[0].bbox = at(10, 20, 250, 30)
+        zone.blocks[0].lines[0].tabs = ((5, 200 / SIDE),)
+        page = Document(source=Source(path="p.png", sha256="0", width=SIDE, height=SIDE),
+                        zones=[zone])
+        drawn = render(page)
+        assert ('<span style="display:inline-flex;width:100%;text-indent:0">'
+                '<span style="flex:0 1 190px;box-sizing:border-box;padding-right:.3em">Name </span>'
+                '<span style="flex:1 0 auto">Amelia</span></span>') in drawn

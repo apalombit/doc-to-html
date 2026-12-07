@@ -12,6 +12,7 @@ import cv2
 import numpy as np
 
 from doc_to_html import looks
+from doc_to_html.adapter import ENGINE
 from doc_to_html.ir import (BBox, Block, Cell, Document, Furniture, Kind, Look, Reading, Row,
                             RowRole, Run, Source, Stroke, Style, Zone, cell)
 from doc_to_html.preprocess import PAD_X
@@ -323,6 +324,16 @@ class TestTheLineMeasured:
         cap = cv2.getTextSize("L", font, 0.6, 1)[0][1]
         measured = looks._glyph(ink > 0, "3a Check the box")
         assert measured is not None and abs(measured - cap) <= 2
+
+    def test_a_closing_stop_alone_is_no_size_of_its_own(self) -> None:
+        # Spec 0032: c0065's `DESMOND R.`, its `R` counted with the name,
+        # so the part left was the full stop: ` R.` drawn at 0.25.
+        ink = np.zeros((16, 120), bool)
+        for letter in range(8):
+            left = 4 + 9 * letter + 4 * (letter == 7)
+            ink[3:13, left:left + 6] = True
+        ink[11:13, 80:82] = True
+        assert looks._two_sizes(ink, "DESMOND R.", 10.0) is None
 
     def test_a_box_that_does_not_hold_its_line_reads_nothing(self) -> None:
         # c0198's boxes 3px tall across a struck-through row: the line
@@ -919,3 +930,42 @@ class TestALeaderIsNotAFace:
 
     def test_a_line_of_words_is_not(self) -> None:
         assert not looks._led(ink_of("Lamb cutlets 26.50"), "Lamb cutlets 26.50")
+
+
+class TestALineOnStrokesAlone:
+    """Spec 0027, cause 5: c0548's `ailleurs.`, its `l`s cleared as rules,
+    measured at its x-height; such a line is drawn at its Block's size."""
+
+    def test_a_d2_line_whose_tall_letters_are_strokes_is_not_measured(self) -> None:
+        assert looks._strokes_only(cell("ailleurs.", ENGINE))
+        assert looks._strokes_only(cell("account)", ENGINE))
+
+    def test_a_capital_or_an_ascender_with_a_bowl_measures_it(self) -> None:
+        assert not looks._strokes_only(cell("Mondays.", ENGINE))
+        assert not looks._strokes_only(cell("ailleurs, bien", ENGINE))
+
+    def test_todays_pipeline_is_untouched(self) -> None:
+        assert not looks._strokes_only(cell("ailleurs.", "fixture"))
+
+
+class TestAGroundIsOnePiece:
+    """Spec 0028: heavy type set tight in its box covers more of it than
+    its ground; the colour in pieces is the letters (`looks._around`)."""
+
+    def box(self, letters: int, ground: int, ink: int) -> np.ndarray:
+        # Five capitals, each 8 px wide with 1 px between them, filling a
+        # box padded by one pixel: the letters are most of the box.
+        pixels = np.full((14, 2 + letters * 9, 3), ground, dtype=np.uint8)
+        for at in range(letters):
+            pixels[1:13, 1 + at * 9:1 + at * 9 + 8] = ink
+        return pixels
+
+    def test_white_capitals_tight_on_a_dark_card_stand_on_the_card(self) -> None:
+        # c0571's `BLAZE`.
+        pixels = self.box(5, 30, 255)
+        assert looks.dominant(pixels) == (255, 255, 255)
+        assert looks._around(pixels, (255, 255, 255)) == (30, 30, 30)
+
+    def test_a_ground_in_one_piece_is_kept(self) -> None:
+        pixels = self.box(2, 255, 30)
+        assert looks._around(pixels, (255, 255, 255)) == (255, 255, 255)

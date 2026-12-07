@@ -18,6 +18,7 @@ import math
 import re
 import unicodedata
 from collections import Counter
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from functools import lru_cache
@@ -25,8 +26,8 @@ from itertools import groupby
 from statistics import median
 from typing import Any, Callable, Sequence
 
-from . import furnish
-from .adapter import ENGINE
+from . import furnish, shapes as shapes_module
+from .adapter import AMOUNT, ENGINE
 from .locate import cells_of
 from .looks import TWO_SIZES
 from .ir import (BBox, Block, Cell, CellState, Document, Flow, Furniture, Kind,
@@ -150,21 +151,42 @@ figure.omitted figcaption { padding:.5em; text-align:center; }
 
 def render(document: Document, *, title: str | None = None) -> str:
     """Render the IR to a complete, self-contained HTML document."""
-    body = _body(document)
-    framed = _page_frame(document)
+    parsed = furnish.parsed(document)
+    face = _SANS.set(PARSED_SANS if parsed else OWN_FACE["sans"])
+    display = _DISPLAY.set(_page(document).body if parsed and document.style is not None
+                           and document.style.face not in FACE_CSS else None)
+    slots = _SLOTS.set(frozenset(_shared(document)) if parsed else None)
+    drawn = shapes_module.layer(document)
+    layer = _LAYER.set(drawn)
+    marks = _MARKS.set(_marks(drawn, document))
+    grounds = _GROUNDS.set([])
+    try:
+        body = _body(document)
+        framed = _page_frame(document)
+        under = _layer(document, drawn, _GROUNDS.get())
 
-    heading = title or _infer_title(document) or "Document"
-    return (
-        "<!doctype html>\n"
-        '<html lang="en">\n<head>\n<meta charset="utf-8">\n'
-        '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
-        f"<title>{html.escape(heading)}</title>\n"
-        f"<style>{STYLESHEET}</style>\n"
-        f"{_style_css(document)}"
-        "</head>\n<body>\n"
-        f'<div class="doc"{framed}>\n{"".join(filter(None, body))}\n</div>\n'
-        f"{_embedded_ir(document)}\n</body>\n</html>\n"
-    )
+        heading = title or _infer_title(document) or "Document"
+        return (
+            "<!doctype html>\n"
+            '<html lang="en">\n<head>\n<meta charset="utf-8">\n'
+            '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
+            f"<title>{html.escape(heading)}</title>\n"
+            f"<style>{STYLESHEET}</style>\n"
+            f"{_style_css(document)}"
+            f"{f'<style>{SHAPES_CSS}</style>' if under else ''}"
+            f"</head>\n<body{_height(document)}>\n"
+            f'<div class="doc"{framed}>\n{under}{"".join(filter(None, body))}\n</div>\n'
+            f"{FIT_JS + HEIGHT_JS if parsed else ''}"
+            f"{SHAPES_JS if under else ''}"
+            f"{_embedded_ir(document)}\n</body>\n</html>\n"
+        )
+    finally:
+        _GROUNDS.reset(grounds)
+        _MARKS.reset(marks)
+        _LAYER.reset(layer)
+        _SANS.reset(face)
+        _DISPLAY.reset(display)
+        _SLOTS.reset(slots)
 
 
 @dataclass(frozen=True)
@@ -216,6 +238,12 @@ a list, 0.31 and 0.22. So the figure is subtracted per side, by what each
 row opens and closes with.
 """
 
+BELOW_MARGIN = {"p": 0.4, "h1": 0.35}
+"""What of `BELOW_INK` is the block's own margin below — `p`'s and
+`ul`'s `.4em`, `h1`'s `.35em` of its own size — which a page drawn
+top-down does not draw after a part's last block (`SLOTTED_CSS`),
+so `_closes` leaves it out there."""
+
 FILLED_PAD = 0.9
 """`section.filled > .zone-body`'s padding, in ems: a titled Zone with a fill
 of its own reaches this much further below its ink."""
@@ -250,14 +278,24 @@ def _closes(zone: Zone, *, plain: bool = False) -> float:
     if zone.kind is Kind.FIGURE:
         return padded
     last = zone.blocks[-1] if zone.blocks else None
+    slotted = _SLOTS.get() is not None
     if last is not None and last.kind == "heading":
-        return BELOW_INK["h1"] * (last.size or 1.6) + padded
-    return BELOW_INK["p"] + padded
+        own = BELOW_INK["h1"] - (BELOW_MARGIN["h1"] if slotted else 0.0)
+        return own * (last.size or 1.6) + padded
+    return BELOW_INK["p"] - (BELOW_MARGIN["p"] if slotted else 0.0) + padded
 
 
 def _own_frame(zone: Zone) -> bool:
-    """Whether the Zone is drawn as its own card, so its edge is its frame's."""
-    return zone.boxed and zone.frame is not None
+    """Whether the Zone is drawn as its own card, so its edge is its frame's.
+
+    **On a parsed page, only a frame no other Zone is drawn in**
+    (`_SLOTS`). A frame several Zones share is drawn once round them
+    (`_framed`); measured as each one's own edge, it padded c0040's four
+    answer boxes 464 px down from their section's top, and set each one's
+    place on the page at the section's."""
+    shared = _SLOTS.get()
+    return (zone.boxed and zone.frame is not None
+            and (shared is None or zone.frame not in shared))
 
 
 def _top(zone: Zone, page: _Page) -> float | None:
@@ -281,7 +319,12 @@ def _bottom(zone: Zone, page: _Page, *, plain: bool = False) -> float | None:
 
 
 def _px(value: float) -> str:
-    return f"{max(0.0, value):.0f}px"
+    return f"{_whole(value)}px"
+
+
+def _whole(value: float) -> str:
+    """A length in whole CSS pixels, never below none."""
+    return f"{max(0.0, value):.0f}"
 
 
 def _index(document: Document, zone: Zone) -> int:
@@ -405,6 +448,19 @@ def _held(document: Document) -> BBox | None:
         if boxes else None
 
 
+def _height(document: Document) -> str:
+    """The page's height in the render's pixels, on `<body>`, for
+    `HEIGHT_JS`: on a page drawn top-down (`_SLOTS`) whose margins are the
+    page's (`_measure`). A photographed page's is its picture's, the paper
+    drawn at its place in it."""
+    if (_SLOTS.get() is None or document.page_px is None or document.style is None
+            or not any(zone.bbox is not None for zone in document.zones)):
+        return ""
+    tall = (document.source.height if document.source.paper is not None
+            else _page(document).y)
+    return f' data-height="{_whole(tall)}"'
+
+
 def _page_frame(document: Document) -> str:
     """The frame the page draws round everything, as `.doc`'s border, with
     the space the page leaves inside it — `certificate_0021` — to what it
@@ -420,7 +476,307 @@ def _page_frame(document: Document) -> str:
                f"{_px((box.right - inside.right) * page.x - width)} "
                f"{_px((box.bottom - inside.bottom) * page.y - width)} "
                f"{_px((inside.left - box.left) * page.x - width)}")
-    return f' style="{_line(frame, page, None)};{padding}"'
+    border = _transparent(frame, page) if _layer_draws(frame) else _line(frame, page, None)
+    return f' style="{border};{padding}"'
+
+
+_LAYER: ContextVar[list[shapes_module.Shape]] = ContextVar("_LAYER", default=[])
+"""On a page the parser read, the shapes drawn as a layer under its text
+(`shapes.layer`, spec 0035, step 1); empty on any other — set by
+`render`."""
+
+_MARKS: ContextVar[dict[object, str]] = ContextVar("_MARKS", default={})
+"""Each line a shape of the layer is placed by, and the shapes it places:
+a Cell by `id`, a Zone's Title by `("title", index)`, each to the tokens
+`_cell` and `_section` mark it with (`data-s`, `_anchored`) — the shape's number for
+a line it holds, `a` and `b` before it for its line above and below."""
+
+_GROUNDS: ContextVar[list[tuple[str, str]]] = ContextVar("_GROUNDS", default=[])
+"""The fills a parsed page's grouping still paints, because no record of
+the layer draws them — a Zone's, a shared frame's, a lane's, a Title
+bar's (`style.chrome`'s) — each with the token of the element that holds
+it and its paint: drawn in the layer on that element's box (`_grounded`),
+so no fill painted in the text's flow covers a shape of the layer."""
+
+EDGE_PX = 2.0
+"""How near, in source pixels, a shape stands to the page's edge to run to
+the render's edge (`SHAPES_JS`)."""
+
+
+def _marks(drawn: list[shapes_module.Shape], document: Document) -> dict[object, str]:
+    """Each line a shape is placed by, to the attributes `_anchored` marks
+    it with: the shapes' tokens (`data-s`), the line's middle on the page,
+    in source pixels (`data-m`), and, for a line a fill holds with no ink
+    of its own measured, an ink readable on the innermost fill holding it
+    (`_readable_on`): the fill replaces its Zone's as the line's ground.
+    A measured ink is the page's, printed on that fill, and is kept: c0187's
+    white `$3,893.88` on its violet bar. A line its row's or its Zone's
+    own fill lies under, nearer than the shape's, keeps their ink: c0571's
+    `GO BLAZE` on its yellow button inside the navy card, and c0374's
+    yellow strip of a row under its navy band, were set light."""
+    page = _page(document)
+    house = document.style.ink if document.style is not None else None
+    zone_of = {id(cell): zone for zone in document.zones for cell in shapes_module._cells(zone)}
+    row_fill = {id(cell): fill for zone in document.zones for row in zone.rows
+                if (fill := row.fill or (zone.header_fill if row.role is RowRole.HEADER
+                                         else None)) is not None
+                for cell in row.cells}
+    out: dict[object, list[str]] = {}
+    middle: dict[object, float] = {}
+    ground: dict[object, tuple[tuple[int, int, int], tuple[int, int, int] | None] | None] = {}
+    for number, shape in enumerate(drawn):  # outermost first: the last fill is innermost
+        for prefix, lines in (("", shape.held), ("a", (shape.above,)), ("b", (shape.below,))):
+            for line in lines:
+                if line is None:
+                    continue
+                key: object = id(line.cell) if line.cell is not None else ("title", line.title)
+                out.setdefault(key, []).append(f"{prefix}{number}")
+                middle[key] = (line.box.top + line.box.bottom) / 2 * page.y
+                if prefix == "" and shape.item.kind == "fill" and shape.item.style != "hatched":
+                    own = (line.cell.look.color if line.cell is not None
+                           and line.cell.look is not None else None)
+                    zone = (document.zones[line.title] if line.title is not None
+                            else zone_of.get(id(line.cell)))
+                    if line.title is not None:
+                        own = document.zones[line.title].title_color
+                    nearer = row_fill.get(id(line.cell))
+                    if (nearer is None and zone is not None and zone.bbox is not None
+                            and shapes_module._area(zone.bbox)
+                            < shapes_module._area(shape.item.bbox)):
+                        nearer = zone.fill
+                    if (nearer is not None
+                            and shapes_module._apart(nearer, shape.item.color) > COLOUR_APART):
+                        ground[key] = None  # its row's or Zone's own fill, nearer
+                    else:
+                        ground[key] = (shape.item.color, own)
+    marked = {}
+    for key, tokens in out.items():
+        attrs = f'data-s="{" ".join(tokens)}" data-m="{middle[key]:.1f}"'
+        under = ground.get(key)
+        if under is not None and under[1] is None:
+            # A line's own ink is the page's, printed on this fill: kept.
+            readable = _readable_on(under[0], house)
+            if readable is not None:
+                attrs += f' style="color:{_rgb(readable)}"'
+        marked[key] = attrs
+    return marked
+
+
+def _anchored(key: object, markup: str) -> str:
+    """`markup` in a span the layer finds it by, where a shape is placed
+    by this line (`_MARKS`)."""
+    marked = _MARKS.get().get(key)
+    return f'<span {marked}>{markup}</span>' if marked else markup
+
+
+def _grounded(paint: str) -> str:
+    """A fill no record of the layer draws, drawn in the layer on the box
+    of the element this marks (`_GROUNDS`): the attribute that marks it."""
+    grounds = _GROUNDS.get()
+    token = f"g{len(grounds)}"
+    grounds.append((token, paint))
+    return f' data-g="{token}"'
+
+
+def _layer(document: Document, drawn: list[shapes_module.Shape],
+           grounds: Sequence[tuple[str, str]] = ()) -> str:
+    """The shapes as a layer under the text, outermost first, each with the
+    page's box and the boxes of the lines it is placed by, in source
+    pixels, for `SHAPES_JS` to place once the text is laid out. '' where
+    the page draws none."""
+    if not drawn and not grounds:
+        return ""
+    page = _page(document)
+    paper = document.source.paper
+    ox = paper.left * document.source.width if paper is not None else 0.0
+    oy = paper.top * document.source.height if paper is not None else 0.0
+
+    def px(box: BBox) -> list[float]:
+        return [box.left * page.x, box.top * page.y, box.right * page.x, box.bottom * page.y]
+
+    def numbers(values: list[float]) -> str:
+        return " ".join(f"{value:.1f}" for value in values)
+
+    ground = document.style.page_bg if document.style is not None else (255, 255, 255)
+    parts = []
+    for number, shape in enumerate(drawn):
+        item = shape.item
+        box = px(item.bbox)
+        attrs = [f'data-k="{number}"', f'data-box="{numbers(box)}"']
+        if shape.held:
+            attrs.append(f'data-ink="{numbers(px(_union([line.box for line in shape.held])))}"')
+        edges = "".join(side for side, near in (
+            ("l", box[0]), ("t", box[1]), ("r", page.x - box[2]), ("b", page.y - box[3]))
+            if near <= EDGE_PX)
+        if edges:
+            attrs.append(f'data-edge="{edges}"')
+        if item.kind == "frame":
+            attrs.append("data-frame")
+            paint = _line(item, page, None)
+        elif item.style == "hatched":
+            paint = _hatching(item, page)
+        else:
+            paint = f"background:{_rgb(item.color)}"
+            if item.disc:
+                paint += ";border-radius:50%"
+                if item.ring is not None and item.second is not None:
+                    gap, width = item.ring[0] * page.x, (item.ring[0] + item.ring[1]) * page.x
+                    paint += (f";box-shadow:0 0 0 {_px(gap)} {_rgb(ground)},"
+                              f"0 0 0 {_px(width)} {_rgb(item.second)}")
+        parts.append(f'<div {" ".join(attrs)} style="{paint}"></div>')
+    parts += [f'<div data-k="{token}" data-on="{token}" style="{paint}"></div>'
+              for token, paint in grounds]
+    origin = f' data-ox="{ox:.1f}" data-oy="{oy:.1f}"' + (" data-paper" if paper is not None else "")
+    return f'<div class="shapes" aria-hidden="true"{origin}>{"".join(parts)}</div>\n'
+
+
+SHAPES_CSS = (".doc { position:relative; z-index:0; }"
+              " .shapes { position:absolute; left:0; top:0; width:0; height:0; z-index:-1; }"
+              " .shapes > div { position:absolute; box-sizing:border-box; visibility:hidden; }")
+"""The layer under the text: `.doc` its stacking context, so a shape
+paints over the page's ground and under every line (spec 0035, step 1)."""
+
+SHAPES_JS = """<script>
+window.addEventListener('load', function () {
+  var layer = document.querySelector('.doc > .shapes');
+  if (!layer) return;
+  var doc = layer.parentElement, root = document.documentElement;
+  function nums(v) { return (v || '').split(' ').filter(Boolean).map(Number); }
+  function lines(selector) {
+    var out = [], found = document.querySelectorAll(selector),
+        dx = window.scrollX, dy = window.scrollY;
+    for (var i = 0; i < found.length; i++) {
+      var rects = Array.prototype.filter.call(found[i].getClientRects(),
+                                              function (r) { return r.width > 0 && r.height > 0; });
+      if (!rects.length) continue;
+      var first = rects[0], last = rects[rects.length - 1], l = Infinity, r = -Infinity;
+      rects.forEach(function (q) { l = Math.min(l, q.left); r = Math.max(r, q.right); });
+      out.push({mid: +found[i].getAttribute('data-m'), l: l + dx, r: r + dx,
+                top: [first.top + dy, first.bottom + dy], foot: [last.top + dy, last.bottom + dy]});
+    }
+    return out;
+  }
+  var d = doc.getBoundingClientRect(),
+      x0 = d.left + window.scrollX + doc.clientLeft, y0 = d.top + window.scrollY + doc.clientTop,
+      ox = +layer.getAttribute('data-ox') || 0, oy = +layer.getAttribute('data-oy') || 0,
+      edge = layer.hasAttribute('data-paper')
+        ? {l: x0, t: y0, r: x0 + doc.clientWidth, b: y0 + doc.clientHeight}
+        : {l: 0, t: 0, r: root.clientWidth,
+           b: Math.max(root.scrollHeight, document.body.scrollHeight)};
+  var all = Array.prototype.slice.call(layer.children), area = [];
+  for (var i = 0; i < all.length; i++) {
+    var s = all[i], k = s.getAttribute('data-k'), on = s.getAttribute('data-on');
+    if (on) {
+      var el = document.querySelector('[data-g="' + on + '"]');
+      if (!el) continue;
+      var g = el.getBoundingClientRect();
+      s.style.left = (g.left + window.scrollX - x0) + 'px';
+      s.style.top = (g.top + window.scrollY - y0) + 'px';
+      s.style.width = g.width + 'px'; s.style.height = g.height + 'px';
+      s.style.borderRadius = getComputedStyle(el).borderRadius;
+      s.style.visibility = 'visible';
+      area.push([g.width * g.height, i, s]);
+      continue;
+    }
+    var box = nums(s.getAttribute('data-box')),
+        l = ox + box[0], r = ox + box[2], t, b,
+        held = lines('[data-s~="' + k + '"]');
+    if (held.length) {
+      var ink = nums(s.getAttribute('data-ink')), up = held[0], down = held[0],
+          left = Infinity, right = -Infinity;
+      held.forEach(function (h) {
+        var high = h.top[0] - up.top[0], deep = h.foot[1] - down.foot[1];
+        if (high < -1 || (high <= 1 && h.mid < up.mid)) up = h;
+        if (deep > 1 || (deep >= -1 && h.mid > down.mid)) down = h;
+        left = Math.min(left, h.l); right = Math.max(right, h.r);
+      });
+      var half = (up.top[1] - up.top[0]) / 2, low = (down.foot[1] - down.foot[0]) / 2,
+          aside = Math.max(0, ink[0] - box[0]);
+      t = up.top[0] - Math.max(0, up.mid - half - box[1]);
+      b = down.foot[1] + Math.max(0, box[3] - down.mid - low);
+      l = left - aside;
+      r = Math.max(l + (box[2] - box[0]),
+                   right + Math.min(aside, Math.max(0, box[2] - ink[2])));
+      var over = lines('[data-s~="a' + k + '"]'), under = lines('[data-s~="b' + k + '"]');
+      if (over.length) t = Math.min(up.top[0], Math.max(t, over[0].foot[1]));
+      if (under.length) b = Math.max(down.foot[1], Math.min(b, under[0].top[0]));
+    } else {
+      var above = lines('[data-s~="a' + k + '"]'), below = lines('[data-s~="b' + k + '"]'),
+          tall = box[3] - box[1];
+      if (above.length) {
+        var a = above[0].foot;
+        t = (a[0] + a[1]) / 2 + (box[1] - above[0].mid); b = t + tall;
+        if (below.length) b = Math.max(t, Math.min(b, below[0].top[0]));
+      } else if (below.length) {
+        var w = below[0].top;
+        b = (w[0] + w[1]) / 2 - (below[0].mid - box[3]); t = b - tall;
+      } else { t = oy + box[1]; b = oy + box[3]; }
+    }
+    var at = s.getAttribute('data-edge') || '';
+    if (at.indexOf('l') >= 0) l = edge.l;
+    if (at.indexOf('r') >= 0) r = edge.r;
+    if (at.indexOf('t') >= 0) t = edge.t;
+    if (at.indexOf('b') >= 0) b = edge.b;
+    s.style.left = (l - x0) + 'px'; s.style.top = (t - y0) + 'px';
+    s.style.width = Math.max(0, r - l) + 'px'; s.style.height = Math.max(0, b - t) + 'px';
+    s.style.visibility = 'visible';
+    area.push([Math.max(0, r - l) * Math.max(0, b - t), i, s]);
+  }
+  area.sort(function (p, q) {
+    return p[2].hasAttribute('data-frame') - q[2].hasAttribute('data-frame')
+      || q[0] - p[0] || p[1] - q[1];
+  });
+  area.forEach(function (p) { layer.appendChild(p[2]); });
+});
+</script>
+"""
+"""Spec 0035, step 1: each shape of the layer placed from where the text
+was drawn, after `FIT_JS` and `HEIGHT_JS`. **Top and bottom from its
+first and last lines as drawn** — c0012's council line, drawn under the
+form's number its page sets beside it, is the band's last — and the
+page's distance from their middles to its edges, less half the drawn
+line, so the shape holds the
+line whole: a line's box on the page may be taller than its ink (c0219's
+`OBJECTIVE`, its box 33 px in a 28 px band), its middle is where it is
+printed. **It never covers a line it does not hold**: it stops at the
+nearest line outside it above and below, as drawn (c0112's header band,
+the account holder's line drawn closer under it than printed). **Left and right from its lines' drawn extent** and the page's
+distance from its edges to them, as wide as the page draws it at least:
+a column of text drawn a little right of where the page sets it (c0009's
+forms) takes its frames and fills with it. Past a line drawn further
+right than the page sets it, the shape keeps no more room than on its
+left: c0012's `ZONE C2`, set flush right in its card, took the page's
+70 px past it and its frame into the next card. A shape holding no line sits
+at the page's distance below its line above's middle, never past its
+line below; one at the page's edge runs to the render's edge (the
+paper's, on a photographed page). A fill no record draws (`_GROUNDS`) is
+drawn on its element's box. Then every fill is painted largest first,
+so the one inside another is over it, and every frame over the fills:
+probe_quiz's Instructions box, its grey fill and its frame one box, lost
+its frame under its fill."""
+
+
+def _layer_fill(box: BBox | None, colour: tuple[int, int, int] | None) -> bool:
+    """Whether the layer draws a fill in `colour` under `box`'s middle, so
+    nothing grouped round it paints it again."""
+    return (box is not None and colour is not None
+            and shapes_module.fill_under(_LAYER.get(), box, colour) is not None)
+
+
+def _layer_frame(box: BBox | None, document: Document) -> bool:
+    """Whether the layer draws a frame as `box`."""
+    return box is not None and shapes_module.frame_at(_LAYER.get(), box, document) is not None
+
+
+def _layer_draws(item: Furniture | None) -> bool:
+    return shapes_module.draws(_LAYER.get(), item)
+
+
+def _transparent(item: Furniture, page: _Page) -> str:
+    """A frame the layer draws, kept as the border's width alone: the
+    element's place is as before and nothing is painted twice."""
+    width = max(3 if item.style == "double" else 1, round(item.thickness * page.x))
+    return f"border:{width}px solid transparent"
 
 
 @dataclass
@@ -434,20 +790,74 @@ class _Row:
     top: float | None
     bottom: float | None
     style: list[str] = field(default_factory=list)
+    box: BBox | None = None
+    """The box a frame row is drawn round (`_framed`)."""
+    attrs: str = ""
+    """Attributes of its own: the mark of a fill drawn in the layer on its
+    box (`_grounded`)."""
 
-    def markup(self, margin: float | None = None) -> str:
+    def markup(self, margin: float | None = None, slot: float | None = None) -> str:
+        """The row, followed by `margin`: the page's distance from its
+        bottom to whatever the stack draws next.
+
+        **Or, on a parsed page, holding its `slot`** (`_SLOTS`, `_slots`):
+        at least as tall as the page's distance from its top to what comes
+        next, with no margin. The next row then starts where the page
+        starts it, whatever the row's own content adds up to: type that
+        runs longer than printed uses up the gap below it before it pushes
+        anything down, and a row drawn shorter leaves the page's room. The
+        house margin is never drawn there.
+
+        **A row that draws a box holds the box's own size, the rest of its
+        slot a margin** (`_draws`): a frame, a fill, a row of cards or a
+        lane its rule runs down would otherwise draw its border or ground
+        across the page's gap below it — c0071's first box, its border
+        stretched down to the second's.
+
+        **The slot is written beside it** (`data-slot`), and a box's own
+        size (`data-extent`), for `HEIGHT_JS`: where a row above runs past
+        its slot, the rows under it give up their room before anything is
+        pushed down — their gap, never a box's own size."""
         style = list(self.style)
-        if margin is not None:
+        data = ""
+        if slot is not None and self._draws() and self.top is not None \
+                and self.bottom is not None:
+            extent = self.bottom - self.top
+            style.append(f"min-height:{_px(extent)};box-sizing:border-box;"
+                         f"margin-bottom:{_px(slot - extent)}")
+            data = f' data-slot="{_whole(slot)}" data-extent="{_whole(extent)}"'
+        elif slot is not None:
+            style.append(f"min-height:{_px(slot)};box-sizing:border-box;margin-bottom:0")
+            data = f' data-slot="{_whole(slot)}"'
+        elif margin is not None:
             style.append(f"margin-bottom:{_px(margin)}")
+        elif _SLOTS.get() is not None:
+            style.append("margin-bottom:0")
         attribute = f' style="{";".join(style)}"' if style else ""
-        return f'<div class="{self.cls}"{attribute}>{self.inner}</div>'
+        return f'<div class="{self.cls}"{attribute}{data}{self.attrs}>{self.inner}</div>'
+
+    def _draws(self) -> bool:
+        """Whether the row draws something a taller box would stretch: a
+        frame or a fill of its own, lanes or units stretched to its height."""
+        return (self.cls in ("frame", "filled")
+                or any(part.startswith(("background", "border", "align-items:stretch"))
+                       for part in self.style)
+                or "stretch" in self.inner)
 
 
 def _shared(document: Document) -> set[BBox]:
-    """The frames more than one Zone is drawn inside — see `rhythm.frames`."""
+    """The frames more than one Zone is drawn inside — see `rhythm.frames` —
+    and every box drawn round a Zone's frame (`Zone.within`, spec 0028)."""
     counts = Counter(zone.frame for zone in document.zones
                      if zone.frame is not None)
-    return {frame for frame, count in counts.items() if count > 1}
+    return ({frame for frame, count in counts.items() if count > 1}
+            | {box for zone in document.zones for box in zone.within})
+
+
+def _chain(zone: Zone, shared: set[BBox]) -> list[BBox]:
+    """The boxes `_framed` draws round a Zone, outermost first: those round
+    its frame, and its frame where other Zones share it."""
+    return [box for box in (*zone.within, zone.frame) if box is not None and box in shared]
 
 
 def _ground(zones: list[Zone]) -> tuple[int, int, int] | None:
@@ -514,32 +924,63 @@ def _band(units: list[list[Zone]], document: Document, page: _Page,
     known = [t for t in starts if t is not None]
     first = min(known) if known else None
     lanes = _lanes(units, document, span)
+    after = (_after(units, document, span) if _SLOTS.get() is not None
+             else [0.0] * len(units))
+    exact = _SLOTS.get() is not None and bool(lanes) and lanes[0] is not None
+
+    def width(share: float, room: float) -> str:
+        # Spec 0036: as wide as the page draws it, the page's room after it.
+        if exact:
+            return (f"flex:0 0 {(share - room) * 100:.2f}%;box-sizing:border-box;"
+                    f"margin-right:{room * 100:.2f}%")
+        return f"flex:{share * 100:.1f} 1 0"
+
     runs = dict(_one_grid(units, document))
     indent = _indent_in_row(units[0], document, page, span) if units else 0.0
+    # Spec 0028: a unit after a rule down the row's gutter runs the row's
+    # height, so the rule does, starting its type as far down by padding.
+    drawn = furnish.anchor(document) if document.furniture else None
+    # Not one a rule is drawn under: stretched, it would draw the rule low.
+    ruled = ({id(document.zones[index]) for index in drawn.dividers
+              if index not in drawn.bottoms} if drawn is not None else set())
+    stretched = {position for position, unit in enumerate(units)
+                 if id(unit[0]) in ruled and not unit[0].boxed and unit[0].fill is None}
+    setting_right = len(units) > 1 and len(units[-1]) == 1 and units[-1][0].align == "right"
     parts = []
     position = 0
     while position < len(units):
         end = runs.get(position, position + 1)
         begun = [t for t in starts[position:end] if t is not None]
         extra = []
+        if position in stretched:
+            extra.append("align-self:stretch")
         if first is not None and begun and min(begun) - first >= 1:
-            extra.append(f"margin-top:{_px(min(begun) - first)}")
+            down = "padding-top" if position in stretched else "margin-top"
+            extra.append(f"{down}:{_px(min(begun) - first)}")
         if position == 0 and indent:
             extra.append(_indented(indent, lanes, end, span, page))
         if end - position > 1:
             shares = [share for share in lanes[position:end] if share is not None]
             if len(shares) == end - position:
-                extra.append(f"flex:{sum(shares) * 100:.1f} 1 0")
+                extra.append(width(sum(shares), after[end - 1]))
             parts.append(_grid_unit([unit[0] for unit in units[position:end]], document,
                                     ";".join(extra)))
             position = end
             continue
         unit = units[position]
+        # Spec 0028, §11: on a parsed page a row never wraps, so the unit
+        # set flush right, sized to its content, could take the whole row
+        # from those beside it (c0409's chip squeezed to nothing by its
+        # one-line title); each of them keeps the width the page prints.
+        if (position < len(units) - 1 and setting_right and _SLOTS.get() is not None
+                and span is not None and (box := _unit_box(unit)) is not None):
+            share = (box.right - box.left) / max(span[1] - span[0], 1e-6)
+            extra.append(f"min-width:{min(share, 1.0) * 100:.1f}%")
         if (len(units) > 1 and position == len(units) - 1
                 and len(unit) == 1 and unit[0].align == "right"):
             extra.append("flex:0 1 auto;margin-left:auto")
         elif (lane := lanes[position]) is not None:
-            extra.append(f"flex:{lane * 100:.1f} 1 0")
+            extra.append(width(lane, after[position]))
         parts.append(_unit(unit, document, page,
                            plain=id(unit[0]) in plain, extra=";".join(extra)))
         position = end
@@ -550,7 +991,8 @@ def _band(units: list[list[Zone]], document: Document, page: _Page,
                                 or _on_its_ground(unit[-1], document)))
                is not None]
     return _Row("band", "".join(parts), zones,
-                min(tops) if tops else None, max(bottoms) if bottoms else None)
+                min(tops) if tops else None, max(bottoms) if bottoms else None,
+                style=["column-gap:0"] if exact else [])
 
 
 def _indent_in_row(unit: list[Zone], document: Document, page: _Page,
@@ -760,6 +1202,30 @@ def _lanes(units: list[list[Zone]], document: Document,
     return [(b - a) / (right - left) for a, b in zip(edges, edges[1:])]
 
 
+def _after(units: list[list[Zone]], document: Document,
+           span: tuple[float, float] | None) -> list[float]:
+    """The room the page leaves after each unit of a row, between where its
+    extent (`_extent`) ends and where the page starts the next unit, as a
+    share of the row, in `_lanes`' measure; 0 for the last unit, and for
+    every unit where `_lanes` gives none.
+
+    **On a parsed page a unit is drawn as wide as the page draws it, this
+    room after it** (spec 0036): each lane runs from where the page starts
+    its unit to where it starts the next, so the page's gap is already in
+    it, and the stylesheet's `gap:2rem` counted it twice. c0567's card text
+    stood 47 px from its picture, where the page sets it 14 px; c0023's
+    field labels each started further right than the page's."""
+    if _lanes(units, document, span)[0] is None or span is None:
+        return [0.0] * len(units)
+    extents = [_extent(unit, document) for unit in units]
+    boxes = [box for box in extents if box is not None]
+    left = min([span[0]] + [box.left for box in boxes])
+    right = max([span[1]] + [box.right for box in boxes])
+    starts = [box.left for box in boxes[1:]]
+    return [max(0.0, start - min(box.right, start)) / (right - left)
+            for box, start in zip(boxes, starts)] + [0.0]
+
+
 def _extent(unit: list[Zone], document: Document) -> BBox | None:
     """A unit's box together with a frame only it sits in and what the
     render draws for its Zones (`furnish.anchor`): `invoice_0002`'s panels
@@ -777,7 +1243,7 @@ def _extent(unit: list[Zone], document: Document) -> BBox | None:
         anchors = furnish.anchor(document)
         for by_zone in (anchors.boxes, anchors.sides, anchors.title_sides,
                         anchors.under_title, anchors.tops, anchors.bottoms,
-                        anchors.hatches, anchors.bands):
+                        anchors.hatches, anchors.bands, anchors.dividers):
             parts += [item.bbox for index, item in by_zone.items() if index in indices]
         for by_part in (anchors.blocks, anchors.pairs, anchors.rows,
                         anchors.cell_lefts, anchors.cell_tops):
@@ -789,6 +1255,227 @@ def _gap(above: _Row, below: _Row) -> float | None:
     if above.bottom is None or below.top is None:
         return None
     return below.top - above.bottom
+
+
+def _slots(rows: list[_Row]) -> list[float | None]:
+    """Where each row of a stack starts on the page, in source pixels, on a
+    parsed page (`_SLOTS`): its top, the rows nested first (`_nested`).
+    None for every row on any other page, and for a row the page does not
+    place."""
+    if _SLOTS.get() is None:
+        return [None] * len(rows)
+    return [row.top if row.bottom is not None else None for row in rows]
+
+
+def _reach_of(rows: list[_Row]) -> float | None:
+    """Where a stack's rows end on the page: its last row's bottom, or, on
+    a parsed page (`_SLOTS`), its lowest row's — c0532's seat line, last
+    in its lane and set inside the venue block above it, put the lane's
+    foot, and its card's padding, 257 px above the page's."""
+    if _SLOTS.get() is None:
+        return rows[-1].bottom if rows else None
+    return max((row.bottom for row in rows if row.bottom is not None), default=None)
+
+
+def _nested(rows: list[_Row], page: _Page,
+            span: tuple[float, float] | None = None) -> list[_Row]:
+    """A stack's rows with each run the page sets one inside another drawn
+    as one row, on a parsed page (`_SLOTS`): a row starting inside the
+    extent of the ones before it joins them, and the run holds the box
+    they take together on the page, its rows drawn one after another in
+    it with no slot of their own.
+
+    The parser's regions can lie one inside another: c0008's `8 List each
+    property` inside its table's box, c0369's picture inside the card it
+    read as a table, c0532's seat line inside its venue block. Drawn
+    after the outer row, an inner row pushes by its own height where the
+    outer row fills its box (c0008's table), and by nothing where the
+    outer row's content, drawn short, leaves room (c0369's card, its
+    picture under its text; c0532's venue, its type drawn small). Each
+    row holding its own slot instead pushed c0369 to 1.59 of the page."""
+    if _SLOTS.get() is None:
+        return rows
+    out: list[_Row] = []
+    run: list[_Row] = []
+
+    def close() -> None:
+        if len(run) == 1:
+            out.append(run[0])
+        elif run:
+            tops = [row.top for row in run if row.top is not None]
+            bottoms = [row.bottom for row in run if row.bottom is not None]
+            laid = _lanes_of_run(run, page, span)
+            out.extend(laid or [_Row(
+                "nest", "".join(row.markup() for row in run),
+                [zone for row in run for zone in row.zones], min(tops), max(bottoms))])
+        run.clear()
+
+    for row in rows:
+        reach = max((r.bottom for r in run if r.bottom is not None), default=None)
+        if (run and row.top is not None and row.bottom is not None
+                and reach is not None and row.top < reach):
+            run.append(row)
+            continue
+        close()
+        run.append(row)
+    close()
+    return out
+
+
+def _row_box(row: _Row) -> BBox | None:
+    """The box a row's parts take on the page: its frame's, or its Zones'."""
+    if row.box is not None:
+        return row.box
+    boxes = [zone.bbox for zone in row.zones if zone.bbox is not None]
+    return _union(boxes) if boxes and len(boxes) == len(row.zones) else None
+
+
+def _lanes_of_run(run: list[_Row], page: _Page,
+                  span: tuple[float, float] | None) -> list[_Row] | None:
+    """A run `_nested` joins, drawn side by side where the page sets its
+    parts apart across — spec 0030, 1a. The run's Zones fall into lanes
+    by where the page puts them across, a Zone joining the lane its extent
+    (`_extent`: its box with its own frame, so a value set at the right of
+    the box its label heads is the label's lane, c0153) overlaps by more
+    than `SLACK`. **A row in one lane wholly above, or below, every other
+    lane's Zones is no part of the lanes**: it stays a row of its own,
+    before or after them (c0218's `Rx` over the patient's fields, which
+    in the left lane pushed that lane alone). With two lanes or more left,
+    they are drawn as a `columns` Region of their own (`_columns`): each
+    lane as wide as the page gives it across the stack's reach, its Zones
+    in rows of their own as the page's skeleton reads them (`banded`),
+    starting as far down as the page starts them; a frame or a fill the
+    page draws within one lane is drawn round its rows there, one across
+    the lanes is the run's, drawn round it already (`_across`). None
+    where the run is one lane, or holds a Region's rows, which `_columns`
+    and `_grid` lay out already: it stays one row, drawn after one another.
+
+    `_nested` joins rows whose drawn boxes overlap down the page, and
+    some it joins the page sets beside one another: c0112's account
+    number beside the statement's period, ticket_0020's stub beside its
+    main part, c0378's cards, a picture beside its text. Drawn after one
+    another, each added its whole height."""
+    drawing = _DRAWING.get()
+    if drawing is None or any(row.cls in ("columns", "grid") for row in run):
+        return None
+    document, shared, plain = drawing
+    extents = {id(zone): box for row in run for zone in row.zones
+               if (box := _extent([zone], document)) is not None}
+    if len(extents) < sum(len(row.zones) for row in run):
+        return None
+    rows = sorted(run, key=lambda row: row.top if row.top is not None else 0.0)
+    lead: list[_Row] = []
+    trail: list[_Row] = []
+    while len(rows) > 1:
+        lanes = _lanes_across([zone for row in rows for zone in row.zones], extents)
+        if len(lanes) < 2:
+            return None
+        first, last = rows[0], rows[-1]
+        if _apart_from_lanes(first, lanes, below=False):
+            lead.append(rows.pop(0))
+        elif _apart_from_lanes(last, lanes, below=True):
+            trail.insert(0, rows.pop())
+        else:
+            break
+    if len(rows) < 2:
+        return None
+    lanes = _lanes_across([zone for row in rows for zone in row.zones], extents)
+    starts = [min(extents[id(zone)].left for zone in lane) for lane in lanes]
+    reaches = [max(extents[id(zone)].right for zone in lane) for lane in lanes]
+    splits = tuple((reach + after) / 2 for reach, after in zip(reaches, starts[1:]))
+    boxes = [zone.bbox for row in rows for zone in row.zones if zone.bbox is not None]
+    region = Region(top=min(box.top for box in boxes), bottom=max(box.bottom for box in boxes),
+                    flow=Flow.COLUMNS, splits=splits, banded=True)
+    within = {frame for frame in shared if not _across(frame, region)}
+    across = (min(starts[0], span[0]) if span else starts[0],
+              max(reaches[-1], span[1]) if span else reaches[-1])
+    middle = _columns(region, [zone for lane in lanes for zone in lane], document, page,
+                      within, set(plain), across)
+    return [*lead, middle, *trail]
+
+
+def _lanes_across(zones: list[Zone], extents: dict[int, BBox]) -> list[list[Zone]]:
+    """`zones` in lanes, left to right, a Zone joining the lane its extent
+    overlaps across by more than `SLACK` (`_lanes_of_run`)."""
+    lanes: list[list[Zone]] = []
+    reach = 0.0
+    for zone in sorted(zones, key=lambda z: extents[id(z)].left):
+        box = extents[id(zone)]
+        if lanes and box.left < reach - SLACK:
+            lanes[-1].append(zone)
+            reach = max(reach, box.right)
+        else:
+            lanes.append([zone])
+            reach = box.right
+    return lanes
+
+
+def _apart_from_lanes(row: _Row, lanes: list[list[Zone]], *, below: bool) -> bool:
+    """Whether every Zone of `row` lies in one lane, and wholly above (or,
+    `below`, wholly under) every Zone of the other lanes on the page."""
+    members = {id(zone) for zone in row.zones}
+    homes = [lane for lane in lanes if any(id(zone) in members for zone in lane)]
+    if len(homes) != 1 or not row.zones:
+        return False
+    others = [zone.bbox for lane in lanes if lane is not homes[0] for zone in lane
+              if zone.bbox is not None]
+    own = [zone.bbox for zone in row.zones if zone.bbox is not None]
+    if not others or len(own) < len(row.zones):
+        return False
+    if below:
+        return min(box.top for box in own) >= max(box.bottom for box in others) - SLACK
+    return max(box.bottom for box in own) <= min(box.top for box in others) + SLACK
+
+
+_DRAWING: ContextVar[tuple[Document, frozenset[BBox], frozenset[int]] | None] = \
+    ContextVar("_DRAWING", default=None)
+"""The page being drawn, its shared frames and the Zones drawn plain in
+them, while `_body` draws it: what `_lanes_of_run` lays a run out with."""
+
+
+WITHIN = 0.95
+"""How much of the narrower of two units' width the other must cover for
+the narrower to lie within it across, not beside it (`_beside_rows`).
+Over the 231 dev pages, 2026-11-27, of 976 pairs of Zones in one Band,
+961 share no width; four, a mark beside its text — c0232's logo,
+form_0007's tick boxes, c0392's step badge — share 0.49 to 0.91 of the
+mark's, their boxes generous; eleven share all of it, a line or a figure
+inside a table's box and two references one under the other."""
+
+
+def _beside_rows(units: list[list[Zone]]) -> list[list[list[Zone]]]:
+    """A Band's units in the rows the page can set them in side by side,
+    on a parsed page (`_SLOTS`): a unit lying across within another
+    (`WITHIN`) is not beside it, and is stacked by its top, in the first
+    row it lies within nothing in. Any other page's Band is one row.
+
+    A row of parts is drawn as the page's widths, and never wraps; a unit
+    inside another's stretch across cannot have a lane of its own. c0008's
+    `8 List each property` lies inside its table's box (the parser's
+    regions): a wrapping row had drawn the table under it, and a row that
+    keeps its parts beside pressed the table to 0.7% of the page."""
+    if _SLOTS.get() is None or len(units) < 2:
+        return [units]
+    boxes = [_unit_box(unit) for unit in units]
+
+    def apart(i: int, j: int) -> bool:
+        a, b = boxes[i], boxes[j]
+        if a is None or b is None:
+            return True
+        narrower = min(a.right - a.left, b.right - b.left)
+        shared = min(a.right, b.right) - max(a.left, b.left)
+        return narrower <= 0 or shared < WITHIN * narrower
+
+    rows: list[list[int]] = []
+    tops = [box.top if box is not None else 0.0 for box in boxes]
+    for i in sorted(range(len(units)), key=lambda k: (tops[k], k)):
+        for row in rows:
+            if all(apart(i, j) for j in row):
+                row.append(i)
+                break
+        else:
+            rows.append([i])
+    return [[units[i] for i in sorted(row)] for row in rows]
 
 
 def _stack(rows: list[_Row], page: _Page, rules: Sequence[Furniture] = (),
@@ -815,6 +1502,8 @@ def _stack(rows: list[_Row], page: _Page, rules: Sequence[Furniture] = (),
     out: list[str] = []
     pending = sorted(rules, key=lambda r: r.bbox.top)
     above: float | None = None
+    rows = _nested(rows, page, span)
+    starts = _slots(rows)
     for index, row in enumerate(rows):
         boxes = [z.bbox for z in row.zones if z.bbox is not None]
         if index == 0 and pending and boxes:
@@ -832,7 +1521,25 @@ def _stack(rows: list[_Row], page: _Page, rules: Sequence[Furniture] = (),
                 nexts = [z.bbox.top for z in following.zones if z.bbox is not None]
                 if nexts:
                     drawn = [r for r in pending if reach <= _middle(r) <= min(nexts)]
-        if not drawn:
+        at = starts[index]
+        nxt = starts[index + 1] if index + 1 < len(rows) else None
+        if at is not None and row.top is not None and row.bottom is not None:
+            # Spec 0028, §10: the row holds its slot, to the next row's
+            # place or, under it, the first rule's; the last its extent.
+            reach_to = (min(r.bbox.top for r in drawn) * page.y if drawn
+                        else nxt if nxt is not None else None)
+            extent = row.bottom - row.top
+            slot = max(extent, reach_to - at) if reach_to is not None else extent
+            out.append(row.markup(slot=slot))
+            if drawn:
+                # The rule is drawn where the row's slot ends, below its
+                # place on the page where the rows above were pushed; its
+                # gap to the next row is measured from there.
+                pushed = at + slot - min(r.bbox.top for r in drawn) * page.y
+                out += _rule_lines(drawn, page, span,
+                                   nxt - pushed if nxt is not None
+                                   else max(r.bbox.bottom for r in drawn) * page.y)
+        elif not drawn:
             out.append(row.markup(None if following is None else _gap(row, following)))
         elif row.bottom is not None:
             out.append(row.markup(min(r.bbox.top for r in drawn) * page.y - row.bottom))
@@ -859,53 +1566,89 @@ def _framed(rows: list[_Row], document: Document, page: _Page,
     Zones' common fill, which they then do not paint again. Its border is the
     one the page draws, where `furniture` found it — spec 0012, G3a — and
     the rules inside it are drawn between its rows.
-    """
+
+    **A box inside a box is gathered first** — spec 0028. c0587's Readers
+    and Billing fields sit in a box inside each plan's card: gathered into
+    their box, they are one row of the card, and the card is drawn round
+    them. The card's padding then reaches the inner box's edge, its fill
+    is the one its own Zones stand on, and a rule inside the inner box is
+    the inner box's."""
     anchors = furnish.anchor(document)
-    def frame_of(row: _Row) -> BBox | None:
-        frames = {zone.frame for zone in row.zones}
-        if len(frames) == 1:
-            (frame,) = frames
-            if frame in shared:
-                return frame
-        return None
+    chains = {id(zone): _chain(zone, shared) for zone in document.zones}
+    boxes = {box for chain in chains.values() for box in chain}
+    for frame in sorted(boxes, key=lambda b: ((b.right - b.left) * (b.bottom - b.top),
+                                              b.top, b.left)):
+        rows = _gathered(rows, frame, chains, document, page, anchors)
+    return rows
+
+
+def _gathered(rows: list[_Row], frame: BBox, chains: dict[int, list[BBox]],
+              document: Document, page: _Page, anchors: furnish.Anchors) -> list[_Row]:
+    """`rows` with each run whose every Zone is drawn inside `frame` gathered
+    into it (`_framed`)."""
+    def inside(row: _Row) -> bool:
+        return bool(row.zones) and all(frame in chains.get(id(zone), ())
+                                       for zone in row.zones)
 
     out: list[_Row] = []
     index = 0
     while index < len(rows):
-        frame = frame_of(rows[index])
-        if frame is None:
+        if not inside(rows[index]):
             out.append(rows[index])
             index += 1
             continue
         run = [rows[index]]
-        while index + len(run) < len(rows) and frame_of(rows[index + len(run)]) == frame:
+        while index + len(run) < len(rows) and inside(rows[index + len(run)]):
             run.append(rows[index + len(run)])
         index += len(run)
         zones = [zone for row in run for zone in row.zones]
+        own = [zone for zone in zones if chains.get(id(zone), [None])[-1] == frame]
         style = []
-        fill = _ground(zones)
+        fill = _ground(own or zones)
+        marker = ""
         if fill is not None:
-            style.append(f"background:{_rgb(fill)}")
+            if _LAYER.get() and not _layer_fill(frame, fill):
+                marker = _grounded(f"background:{_rgb(fill)}")
+            elif not _layer_fill(frame, fill):
+                style.append(f"background:{_rgb(fill)}")
             ink = _readable_on(fill, document.style.ink if document.style else None)
             if ink is not None:
                 style.append(f"color:{_rgb(ink)}")
         top = frame.top * page.y
         bottom = frame.bottom * page.y
-        lefts = [z.bbox.left for z in zones if z.bbox is not None]
+        inner = [row.box for row in run if row.box is not None]
+        lefts = [box.left for box in inner] + [
+            z.bbox.left for row in run if row.box is None
+            for z in row.zones if z.bbox is not None]
         side = (min(lefts) - frame.left) * page.x if lefts else 0.0
         head = run[0].top - top if run[0].top is not None else 0.0
         foot = bottom - run[-1].bottom if run[-1].bottom is not None else 0.0
+        if _SLOTS.get() is not None:
+            low = _reach_of(run)
+            foot = bottom - low if low is not None else 0.0
         style.append(f"padding:{_px(head)} {_px(side)} {_px(foot)}")
         drawn = anchors.frames.get(frame)
         if drawn is not None:
-            style.append(_line(drawn, page, None))
-        inside = [r for r in anchors.between if _within(r.bbox, frame)]
-        out.append(_Row("frame", "".join(_stack(run, page, inside, _span(zones))),
-                        zones, top, bottom, style))
+            style.append(_transparent(drawn, page) if _layer_draws(drawn)
+                         else _line(drawn, page, None))
+        elif _layer_frame(frame, document):
+            style.append("border-color:transparent")
+        rules = [r for r in anchors.between if _within(r.bbox, frame)
+                 and not any(_within(r.bbox, box) for box in inner)]
+        if _SLOTS.get() is not None:
+            # Spec 0028, §10: the row's place covers what it holds — c0008's
+            # section 1 fields, gathered into the address box at their
+            # foot, stood above its top, and the row before it was given
+            # a slot down to that box.
+            top = min([top] + [row.top for row in run if row.top is not None])
+            bottom = max([bottom] + [row.bottom for row in run if row.bottom is not None])
+        out.append(_Row("frame", "".join(_stack(run, page, rules, _span(zones))),
+                        zones, top, bottom, style, box=frame, attrs=marker))
     return out
 
 
-def _filled(rows: list[_Row], document: Document, page: _Page) -> list[_Row]:
+def _filled(rows: list[_Row], document: Document, page: _Page,
+            region: Region | None = None) -> list[_Row]:
     """Consecutive rows whose every Zone lies inside one solid fill the page
     draws and no Zone holds, gathered onto that fill and drawn once behind
     them — spec 0016, 3a, as `_lane_fill` paints a lane (`cv_0013`'s
@@ -917,9 +1660,19 @@ def _filled(rows: list[_Row], document: Document, page: _Page) -> list[_Row]:
     back in pieces. A Zone on it qualifies when it paints no fill or the
     fill's own colour (within `COLOUR_APART`); within `SLACK` of its edge.
     Its padding is the page's, from the fill's top to the first row and
-    from the last row to its bottom, and its ink is readable on it."""
+    from the last row to its bottom, and its ink is readable on it.
+
+    **On a parsed page, a fill that cuts through a Zone is not a ground**
+    (`_cuts`): c0191's Earnings strip, measured down into the table under
+    it, drew the strip twice its height once its lane held it alone
+    (spec 0030, 1a). **In a lane of a banded Region (`region`), a fill
+    across its lanes is not the lane's**: it is drawn round the Region's row, and drawn again
+    in each lane it padded each from its own edges, as tall as itself
+    (spec 0030, 1a)."""
     fills = [item for item in document.furniture
-             if item.kind == "fill" and item.style == "solid" and item.zone is None]
+             if item.kind == "fill" and item.style == "solid" and item.zone is None
+             and not (region is not None and _across(item.bbox, region))
+             and not (_SLOTS.get() is not None and _cuts(item.bbox, document))]
     if not fills:
         return rows
 
@@ -927,8 +1680,18 @@ def _filled(rows: list[_Row], document: Document, page: _Page) -> list[_Row]:
         boxes = [zone.bbox for zone in row.zones if zone.bbox is not None]
         if not boxes or len(boxes) < len(row.zones):
             return None
+        pictures = (_union(boxes) if all(zone.kind is Kind.FIGURE for zone in row.zones)
+                    else None)
         for item in fills:
             edge = item.bbox
+            if (pictures is not None and pictures.left - SLACK <= edge.left
+                    and edge.right <= pictures.right + SLACK
+                    and pictures.top - SLACK <= edge.top
+                    and edge.bottom <= pictures.bottom + SLACK):
+                # Spec 0030, 1a: a fill inside the pictures it holds is
+                # their own ground, drawn with their pixels: invoice_0002's
+                # logo on its black square, painted across its lane.
+                continue
             if (all(edge.left - SLACK <= b.left and b.right <= edge.right + SLACK
                     and edge.top - SLACK <= b.top and b.bottom <= edge.bottom + SLACK
                     for b in boxes)
@@ -953,19 +1716,43 @@ def _filled(rows: list[_Row], document: Document, page: _Page) -> list[_Row]:
         top, bottom = item.bbox.top * page.y, item.bbox.bottom * page.y
         head = max(0.0, run[0].top - top) if run[0].top is not None else 0.0
         foot = max(0.0, bottom - run[-1].bottom) if run[-1].bottom is not None else 0.0
-        style = [f"background:{_rgb(item.color)}", f"padding:{_px(head)} 0 {_px(foot)}"]
+        if _SLOTS.get() is not None:
+            low = _reach_of(run)
+            foot = max(0.0, bottom - low) if low is not None else 0.0
+        style = ([] if _layer_draws(item) else [f"background:{_rgb(item.color)}"]) \
+            + [f"padding:{_px(head)} 0 {_px(foot)}"]
         ink = _readable_on(item.color, document.style.ink if document.style else None)
         if ink is not None:
             style.append(f"color:{_rgb(ink)}")
         # The last row's own margin would fall through the fill's foot: the
         # page's distance from it to the fill's edge is the padding alone.
         run[-1] = replace(run[-1], style=run[-1].style + ["margin-bottom:0"])
+        if _SLOTS.get() is not None:
+            # Spec 0028, §10: the row's place covers what it holds (`_gathered`).
+            top = min([top] + [row.top for row in run if row.top is not None])
+            bottom = max([bottom] + [row.bottom for row in run if row.bottom is not None])
         out.append(_Row("filled", "".join(_stack(run, page, (), _span(zones))),
                         zones, top, bottom, style))
     return out
 
 
 SLACK = 0.01
+
+
+def _cuts(box: BBox, document: Document) -> bool:
+    """Whether `box` runs part way into a Zone: overlaps it by more than
+    `SLACK` each way without holding it whole."""
+    for zone in document.zones:
+        z = zone.bbox
+        if z is None:
+            continue
+        across = min(box.right, z.right) - max(box.left, z.left)
+        down = min(box.bottom, z.bottom) - max(box.top, z.top)
+        held = (box.left - SLACK <= z.left and z.right <= box.right + SLACK
+                and box.top - SLACK <= z.top and z.bottom <= box.bottom + SLACK)
+        if across > SLACK and down > SLACK and not held:
+            return True
+    return False
 """How far past a fill's edge, in shares of the page, a Zone on it may
 reach (`_filled`): a snapped box stops on its ink, and the fill's edge is
 anti-aliased."""
@@ -992,6 +1779,18 @@ def _within(box: BBox, outer: BBox) -> bool:
 
 
 def _body(document: Document) -> list[str]:
+    """`_drawn`, with the page in hand while it is drawn (`_DRAWING`)."""
+    shared = _shared(document)
+    token = _DRAWING.set((document, frozenset(shared), frozenset(_plain(document, shared))))
+    insets = _INSETS.set(_insets(document))
+    try:
+        return _drawn(document)
+    finally:
+        _INSETS.reset(insets)
+        _DRAWING.reset(token)
+
+
+def _drawn(document: Document) -> list[str]:
     """Every Band as a row, except where a `columns` Region reads down.
 
     **A page with no `columns` Region is drawn Band by Band.** Where there is
@@ -1013,7 +1812,8 @@ def _body(document: Document) -> list[str]:
     home: dict[int, Region] = {}
     for zone in document.zones:
         for region in columns:
-            if zone.bbox is not None and region.holds(zone.bbox):
+            if (zone.bbox is not None and region.holds(zone.bbox)
+                    and not _crosses(zone.bbox, region)):
                 home[id(zone)] = region
                 break
 
@@ -1021,17 +1821,20 @@ def _body(document: Document) -> list[str]:
     heads = {id(unit[0]): unit for unit in _units(document.zones)}
     rows: list[_Row] = []
     drawn: set[int] = set()
+    carried = {id(inset.picture) for held in _INSETS.get().values() for inset in held}
     for band in document.bands():
         outside = [heads[id(zone)] for zone in band
-                   if id(zone) not in home and id(zone) not in later]
+                   if id(zone) not in home and id(zone) not in later and id(zone) not in carried]
         if outside:
-            rows.append(_band(outside, document, page, plain, _span(document.zones)))
+            rows += [_band(units, document, page, plain, _span(document.zones))
+                     for units in _beside_rows(outside)]
         for zone in band:
             held = home.get(id(zone))
             if held is None or id(held) in drawn:
                 continue
             drawn.add(id(held))
-            inside = [z for z in document.zones if home.get(id(z)) is held]
+            inside = [z for z in document.zones
+                      if home.get(id(z)) is held and id(z) not in carried]
             if held.flow is Flow.GRID and not _cards(held, inside):
                 rows.append(_grid(held, inside, document, page))
             else:
@@ -1069,6 +1872,26 @@ SPLIT_SLACK = 0.005
 lane's split and still be the lane's own: the split is where the next
 lane's blocks begin, and a frame round them stands just outside them."""
 
+ACROSS = 0.05
+"""How far, as a share of the page, a Zone must reach past a lane's split
+on both sides not to be in a lane (`_crosses`). Over the 231 dev pages'
+Zones inside a `columns` Region, 2026-11-27: of 300 reaching past a
+split, 293 by under 0.01 (a box's edge), one by 0.012, then none until
+six by 0.1 or more — c0072's form table, 0.05 to 0.94 of the page, in a
+Region its header's three parts had set."""
+
+
+def _crosses(box: BBox, region: Region) -> bool:
+    """Whether a Zone runs across one of a `columns` Region's splits, on a
+    parsed page (`_SLOTS`): then no lane holds it, and it is drawn as its
+    own row across the page (`_body`) — the top-down rule a row of parts
+    keeps (`_beside_rows`). c0072's form table, read into the middle
+    lane of the Region its header set, was drawn a third of its width
+    and twice the page's height."""
+    return (_SLOTS.get() is not None and region.flow is Flow.COLUMNS
+            and any(min(split - box.left, box.right - split) > ACROSS
+                    for split in region.splits))
+
 
 def _across(box: BBox, region: Region) -> bool:
     """Whether a box reaches across one of a banded Region's splits: a frame
@@ -1078,7 +1901,8 @@ def _across(box: BBox, region: Region) -> bool:
 
 
 def _columns(region: Region, zones: list[Zone], document: Document,
-             page: _Page, shared: set[BBox], plain: set[int]) -> _Row:
+             page: _Page, shared: set[BBox], plain: set[int],
+             across: tuple[float, float] | None = None) -> _Row:
     """One `columns` Region: its lanes side by side, each as wide as the page
     draws it and holding its own Zones in rows worked out among themselves —
     so `2021 — present` sits beside `Senior Structural Engineer` in its lane,
@@ -1105,7 +1929,7 @@ def _columns(region: Region, zones: list[Zone], document: Document,
     for zone in zones:
         assert zone.bbox is not None
         lanes[region.lane_of(zone.bbox)].append(zone)
-    edges = [0.0, *region.splits, 1.0]
+    edges = [across[0] if across else 0.0, *region.splits, across[1] if across else 1.0]
 
     def lane_fill(lane: list[Zone]) -> BBox | None:
         # Spec 0025: a fill round a banded Region's row is drawn round the
@@ -1135,12 +1959,12 @@ def _columns(region: Region, zones: list[Zone], document: Document,
         # the frames that cross no split.
         inside = {f for f in shared if not _across(f, region)}
         framed = _framed(
-            [_band([u for _, u in sorted(rows[b], key=lambda r: r[0])],
-                   document, page, plain, _span(lane)) for b in sorted(rows)],
+            [_band(units, document, page, plain, _span(lane)) for b in sorted(rows)
+             for units in _beside_rows([u for _, u in sorted(rows[b], key=lambda r: r[0])])],
             document, page, inside)
         # Spec 0016, 3a: a lane its fill paints whole is not painted again.
         stacks.append(framed if lane_fill(lane) is not None
-                      else _filled(framed, document, page))
+                      else _filled(framed, document, page, region))
 
     # Spec 0012, G3a: each lane's own rules, and the rule down its left edge.
     anchors = furnish.anchor(document)
@@ -1172,13 +1996,19 @@ def _columns(region: Region, zones: list[Zone], document: Document,
             style += ";display:flex;flex-direction:column"
             stack[0].style.append("flex:1 0 auto")
         fills = {zone.fill for zone in lane}
+        marked, grounded = "", False
         if (lane and len(fills) == 1 and None not in fills
                 and not all(id(zone) in plain for zone in lane)):
+            grounded = True
             (fill,) = fills
             assert fill is not None
-            style += f";background:{_rgb(fill)}"
+            if not all(_layer_fill(zone.bbox, fill) for zone in lane):
+                if _LAYER.get():
+                    marked = _grounded(f"background:{_rgb(fill)}")
+                else:
+                    style += f";background:{_rgb(fill)}"
         box = painted[index]
-        if box is not None:
+        if box is not None and not _framed_whole(lane, stack):
             entries = [b for z in lane for b in furnish._entries(z)
                        if box.left <= b.left]
             style += f";{_inset(box, entries, page, width=0)}"
@@ -1191,13 +2021,32 @@ def _columns(region: Region, zones: list[Zone], document: Document,
             inks = [z.bbox.left for z in lane if z.bbox is not None]
             gap = (min(inks) - divider.bbox.right) * page.x if inks else 0.0
             style += f";{_line(divider, page, 'left')};padding-left:{_px(gap)}"
-        parts.append(f'<div class="lane" style="{style}">'
+            # Spec 0028: a rule the page draws down to the row's foot runs
+            # the row's height, where nothing paints the lane: c0486's,
+            # down both columns; c0063's, down the charges alone, does not.
+            foot = max((z.bbox.bottom for z in zones if z.bbox is not None), default=0.0)
+            if (box is None and not grounded and furnish.parsed(document)
+                    and (foot - divider.bbox.bottom) * page.y <= page.body):
+                style += ";align-self:stretch"
+        parts.append(f'<div class="lane" style="{style}"{marked}>'
                      + "".join(_stack(stack, page, held[index], _span(lane)))
                      + "</div>")
-    lasts = [stack[-1].bottom for stack in stacks
-             if stack and stack[-1].bottom is not None]
+    lasts = [last for stack in stacks if stack
+             and (last := _reach_of(stack)) is not None]
     return _Row("columns", "".join(parts), list(zones), start,
                 max(lasts) if lasts else None, ["align-items:stretch"] if cards else [])
+
+
+def _framed_whole(lane: list[Zone], stack: list[_Row]) -> bool:
+    """Whether a D2 lane is drawn whole inside one frame, which insets its
+    type from the frame's own edges, the lane's fill being that frame's.
+    The lane then takes no inset of its own — spec 0028: c0516's sidebar,
+    a frame round its photo and its lines, was padded again by its lane to
+    the first line of type, the name under the photo, and started 159 px
+    down the page and ended 259 px past its foot."""
+    return (len(stack) == 1 and stack[0].cls == "frame"
+            and any(line.readings and line.readings[0].engine == ENGINE
+                    for zone in lane for block in zone.blocks for line in block.lines))
 
 
 def _card_row(region: Region, stacks: list[list[_Row]], page: _Page) -> bool:
@@ -1379,6 +2228,8 @@ def _style_css(document: Document) -> str:
     if any(block.lines and block.lines[0].display == "cap"
            for zone in document.zones for block in zone.blocks):
         rules.append(CAP_CSS)
+    if any(inset.cap for held in _insets(document).values() for inset in held):
+        rules.append(INSET_CSS)
 
     style = document.style
     if style is None:
@@ -1394,8 +2245,12 @@ def _style_css(document: Document) -> str:
         rules.append(f"body {{ font-size:{body:g}px;"
                      f" --body:{body:g}px; }}")
     rules.extend(_measure(document))
+    if _SLOTS.get() is not None:
+        rules.append(SLOTTED_CSS)
     if style.face in FACE_CSS:
         rules.append(f"body {{ font-family:{FACE_CSS[style.face]}; }}")
+    elif _SANS.get() != OWN_FACE["sans"]:
+        rules.append(f"body {{ font-family:{_SANS.get()}; }}")
     root = [
         f"--page-bg:{_rgb(style.page_bg)}",
         f"--ink:{_rgb(style.ink)}",
@@ -1802,7 +2657,12 @@ the report rather than something only a picture shows.
 
 
 def _reserved(zone: Zone) -> float:
-    """How many rem this Zone's content needs before it starts being clipped."""
+    """How many rem this Zone's content needs before it starts being clipped.
+
+    **None on a parsed page** (`_SLOTS`): its Zones take the width the page
+    gives them, and a row never wraps one under another."""
+    if _SLOTS.get() is not None:
+        return 0.0
     if zone.kind is Kind.TABLE:
         columns = max((len(row.cells) for row in zone.rows), default=0)
         return columns * COLUMN_REM
@@ -1830,8 +2690,16 @@ def _inline_style(zone: Zone,
     `plain` leaves the fill to a frame drawn round the Zone — see `_framed`.
     """
     parts = []
+    marker = ""
     if zone.fill is not None and not plain:
-        parts.append(f"background:{_rgb(zone.fill)}")
+        # Spec 0035: a fill the layer draws under the Zone is not painted
+        # again, and one it does not is drawn in the layer on the Zone's
+        # box (`_grounded`); a line on another fill is inked for it
+        # (`_marks`).
+        if not _LAYER.get():
+            parts.append(f"background:{_rgb(zone.fill)}")
+        elif not _layer_fill(zone.bbox, zone.fill):
+            marker = _grounded(f"background:{_rgb(zone.fill)}")
         ink = _readable_on(zone.fill, document_ink)
         if ink is not None:
             parts.append(f"color:{_rgb(ink)}")
@@ -1841,10 +2709,20 @@ def _inline_style(zone: Zone,
     if zone.align in TEXT_ALIGN:
         parts.append(f"text-align:{TEXT_ALIGN[zone.align]}")
     if zone.face in OWN_FACE:
-        parts.append(f"font-family:{OWN_FACE[zone.face]}")
+        parts.append(f"font-family:{_own_face(zone.face)}")
     if extra:
         parts.append(extra)
-    return f' style="{";".join(parts)}"' if parts else ""
+    return (f' style="{";".join(parts)}"' if parts else "") + marker
+
+
+def _title_band(zone: Zone) -> BBox | None:
+    """Where a Zone's Title line lies on the page (`shapes.title_box`),
+    while a page is drawn (`_DRAWING`)."""
+    drawing = _DRAWING.get()
+    if drawing is None:
+        return None
+    page = _page(drawing[0])
+    return shapes_module.title_box(zone, furnish._entries(zone), page.body / page.y)
 
 
 TEXT_ALIGN = {"centre": "center", "right": "right", "justify": "justify"}
@@ -1858,10 +2736,16 @@ def _inline_title_style(zone: Zone, extra: str = "") -> str:
     Zone — spec 0011, step 1c — and the rules the page draws beside or
     under it — spec 0012, G3a."""
     rules = [extra] if extra else []
-    if zone.title_fill is not None:
-        rules.append(f"background:{_rgb(zone.title_fill)}")
+    marker = ""
+    if zone.title_fill is not None and not _layer_fill(_title_band(zone), zone.title_fill):
+        if _LAYER.get():
+            marker = _grounded(f"background:{_rgb(zone.title_fill)}")
+        else:
+            rules.append(f"background:{_rgb(zone.title_fill)}")
     if zone.title_size is not None:
         rules.append(f"font-size:{zone.title_size:.2f}em")
+    if _display(zone.title_size) and zone.face in (None, "sans"):
+        rules.append(_display(zone.title_size))
     if zone.title_align in TEXT_ALIGN:
         rules.append(f"text-align:{TEXT_ALIGN[zone.title_align]}")
     if zone.title_caps:
@@ -1869,7 +2753,7 @@ def _inline_title_style(zone: Zone, extra: str = "") -> str:
     if zone.title_bold is False:
         # Spec 0019, C2: a Title the page prints regular.
         rules.append("font-weight:400")
-    return f' style="{";".join(rules)}"' if rules else ""
+    return (f' style="{";".join(rules)}"' if rules else "") + marker
 
 
 def _zone(zone: Zone, document: Document, *, plain: bool = False,
@@ -1905,6 +2789,9 @@ def _section(zone: Zone, body: str, document: Document, *, plain: bool,
         classes += " filled grounded" if _on_its_ground(zone, document) else " filled"
 
     own, titled, lead = _furnished(zone, document, plain=plain)
+    gap = _title_gap(zone, document, classes)
+    if gap:
+        titled = ";".join(part for part in (titled, gap) if part)
     # The Title's own ink, where it is not the one it would be drawn in.
     house = document.style.ink if document.style is not None else None
     if zone.fill is not None and not plain:
@@ -1914,6 +2801,10 @@ def _section(zone: Zone, body: str, document: Document, *, plain: bool,
         titled = ";".join(part for part in (titled, f"color:{_rgb(zone.title_color)}")
                           if part)
     bar = ' class="zone-title barred"' if zone.title_fill else ' class="zone-title"'
+    if (zone.boxed and not plain and "border:" not in own
+            and _layer_frame(zone.frame or zone.bbox, document)):
+        # Spec 0035: the layer draws the frame; the box keeps its place.
+        own = ";".join(part for part in (own, "border-color:transparent") if part)
     style_of = _inline_style(
         zone, document.style.ink if document.style else None,
         plain=plain, extra=";".join(part for part in (extra, own) if part))
@@ -1921,13 +2812,66 @@ def _section(zone: Zone, body: str, document: Document, *, plain: bool,
     # the Zone's grid, not a heading over it.
     labelled = (_title_as_label(zone) and zone.align not in TEXT_ALIGN
                 and _printed_lines(zone, document) is not None)
+    text = _anchored(("title", _index(document, zone)), html.escape(zone.title or ""))
+    if _SLOTS.get() is not None and zone.title_lines:
+        # Spec 0030, step 3: held to the lines the page prints it in.
+        text = f'<span data-lines="{zone.title_lines}">{text}</span>'
     title = (
-        f"<h2{bar}{_inline_title_style(zone, titled)}>{html.escape(zone.title)}</h2>"
+        f"<h2{bar}{_inline_title_style(zone, titled)}>{text}</h2>"
         if zone.title and not labelled else ""
     )
     if title:
         body = f'<div class="zone-body">{body}</div>'
     return f'<section class="{classes}"{style_of}>{lead}{title}{body}</section>'
+
+
+TITLE_INK = 0.33
+"""How far below its line box's top a Title's ink starts, in ems of its
+own size: `ABOVE_INK["title"]` less `h2.zone-title`'s `.55em` padding."""
+
+LINE_HEIGHT = 1.5
+"""The house line height (`body`'s `font`), which a Title inherits."""
+
+
+def _title_gap(zone: Zone, document: Document, classes: str) -> str:
+    """The space under a Zone's Title, as the page prints it, on a page
+    drawn top-down (`_SLOTS`) — spec 0030, step 2: from the Title's ink top
+    (the Zone's top, as `_opens` takes it) to its first placed line, less
+    what the Title's line box reaches below its ink and what the first
+    block draws above its own (`_opens` of the Zone without its Title).
+    The house drew `.55em` under every Title, over 135 dev Titles 8 px
+    more than printed on average. '' for a Title in a bar or a card, whose
+    padding is drawn round it, and where the page's line is not placed."""
+    if (_SLOTS.get() is None or not zone.title or zone.bbox is None
+            or zone.title_fill is not None or "boxed" in classes
+            or ("filled" in classes and "grounded" not in classes)):
+        return ""
+    placed = furnish._entries(zone)
+    if not placed:
+        return ""
+    page = _page(document)
+    size = (zone.title_size or 0.95) * page.body
+    printed = (min(box.top for box in placed) - zone.bbox.top) * page.y
+    drawn = size * (LINE_HEIGHT - TITLE_INK) + _opens(replace(zone, title=None)) * page.body
+    return f"padding-bottom:{_px(printed - drawn)}"
+
+
+def _reach(zone: Zone) -> list[BBox]:
+    """The boxes a Zone's content covers on the page: everything `locate`
+    placed, and, on a parsed page (`_SLOTS`) where some of its text was not
+    placed, the Zone's own box — a box is padded from its frame to its
+    content, and content nobody placed is still there. c0274's table, its
+    paragraph unplaced, was padded 647 px from the right to its label
+    and drew the paragraph in a sliver."""
+    placed = furnish._entries(zone)
+    if _SLOTS.get() is None or zone.bbox is None:
+        return placed
+    cells = [line for block in zone.blocks for line in block.lines]
+    cells += [cell for pair in zone.pairs for cell in (pair.label, pair.value)]
+    cells += [cell for row in zone.rows for cell in row.cells]
+    if any(cell.bbox is None and cell.text.strip() for cell in cells):
+        return placed + [zone.bbox]
+    return placed
 
 
 def _furnished(zone: Zone, document: Document, *,
@@ -1947,20 +2891,24 @@ def _furnished(zone: Zone, document: Document, *,
     titled: list[str] = []
     lead = ""
     box = zone.bbox
-    entries = _union(furnish._entries(zone)) if furnish._entries(zone) else box
+    entries = _union(_reach(zone)) if _reach(zone) else box
     padded = zone.boxed or (zone.fill is not None and not plain)
 
-    if (zone.boxed and not plain and not zone.title and zone.frame is not None
+    if (not plain and not zone.title and _own_frame(zone)
             and index not in anchors.boxes and zone.kind is not Kind.FIGURE):
+        assert zone.frame is not None
         # Not round a figure: a mark — the certificate's seal, its lines
         # placed since spec 0019, C1 — is drawn in its own shape.
         # Spec 0012, G4: a card keeps the inset the page gives it, from its
         # frame to its type — `catalogue_0015`'s cards, which a card with no
         # Title drew with its type against the border.
-        own.append(_inset(zone.frame, furnish._entries(zone), page, zone))
+        own.append(_inset(zone.frame, _reach(zone), page, zone))
     frame = anchors.boxes.get(index)
+    if zone.boxed and zone.outlined is False and frame is None and not plain:
+        # Spec 0028: a box the page paints and draws no line round.
+        own.append("border-color:transparent")
     if frame is not None and not plain:
-        own.append(_line(frame, page, None))
+        own.append(_transparent(frame, page) if _layer_draws(frame) else _line(frame, page, None))
         if not zone.boxed and entries is not None:
             width = max(1, round(frame.thickness * page.x))
             edge = frame.bbox
@@ -1974,6 +2922,13 @@ def _furnished(zone: Zone, document: Document, *,
         own.append(_line(side, page, "left"))
         if not padded:
             own.append(f"padding-left:{_px((box.left - side.bbox.right) * page.x)}")
+    rule = anchors.dividers.get(index)
+    if rule is not None and box is not None:
+        # Spec 0028: a rule down a row's gutter, before the Zone right of
+        # it; a Zone set centred between two rules is centred between them.
+        own.append(_line(rule, page, "left"))
+        if not padded and zone.align != "centre":
+            own.append(f"padding-left:{_px((box.left - rule.bbox.right) * page.x)}")
     rule = anchors.tops.get(index)
     if rule is not None and entries is not None:
         own.append(_line(rule, page, "top"))
@@ -1991,7 +2946,7 @@ def _furnished(zone: Zone, document: Document, *,
     if rule is not None:
         titled.append(_line(rule, page, "bottom"))
     hatch = anchors.hatches.get(index)
-    if hatch is not None:
+    if hatch is not None and not _layer_draws(hatch):
         # A band across the top of the Zone's box, behind whatever the page
         # prints over it; the entries below it are pushed under it by the
         # Zone's own body — see `_below_hatch`.
@@ -2001,7 +2956,7 @@ def _furnished(zone: Zone, document: Document, *,
         own.append(f"background-size:100% {_px((hatch.bbox.bottom - holder.top) * page.y)};"
                    "background-repeat:no-repeat")
     band = anchors.bands.get(index)
-    if band is not None:
+    if band is not None and not _layer_fill(band.bbox, band.color):
         # Spec 0016, 3b: a solid fill across the Zone's top, drawn as a
         # hatch is; the entries below it are pushed under it.
         holder = zone.frame or box
@@ -2019,13 +2974,20 @@ def _inset(box: BBox, entries: list[BBox], page: _Page, zone: Zone | None = None
     it — spec 0012, G4: from the box's edge to its placed entries, less what
     the stylesheet draws round the ink and the box's own border. The right
     side is the left's: a line of type stops where it stops, not at the
-    padding."""
+    padding. **For D2, both are the nearer side's** — spec 0027, cause 4:
+    c0153's `$3,400`, set right in its field box, padded 187 px both sides
+    from its left, outgrew its half of the row and drew the box beside it
+    under it."""
     if not entries:
         return ""
     ink = _union(entries)
     above = _opens(zone) if zone is not None else 0.0
     below = _closes(zone) if zone is not None else 0.0
-    side = _px((ink.left - box.left) * page.x - width)
+    inset = ink.left - box.left
+    if zone is not None and any(line.readings and line.readings[0].engine == ENGINE
+                                for block in zone.blocks for line in block.lines):
+        inset = min(inset, box.right - ink.right)
+    side = _px(inset * page.x - width)
     return (f"padding:{_px((ink.top - box.top) * page.y - width - above * page.body)} "
             f"{side} "
             f"{_px((box.bottom - ink.bottom) * page.y - width - below * page.body)} "
@@ -2305,8 +3267,21 @@ def _centred_across(cell: Cell, zone: Zone, column: int, span: int, page: _Page)
     and `Lunch` across the five days. Measured from where the first column's
     entries start to where the next column's do, or the table's edge;
     `_centred_in`'s test."""
-    if cell.bbox is None or zone.bbox is None:
+    room = _room(cell, zone, column, span, page)
+    if room is None:
         return False
+    before, after = room
+    return (min(before, after) > CENTRED_ROOM
+            and abs(before - after) <= max(ALIGN_SLACK, 0.15 * max(before, after)))
+
+
+def _room(cell: Cell, zone: Zone, column: int, span: int,
+          page: _Page) -> tuple[float, float] | None:
+    """The room, in ems, an entry leaves before and after it in its
+    columns: from where the first column's entries start to where the
+    next column's do, or the table's edge."""
+    if cell.bbox is None or zone.bbox is None:
+        return None
 
     def start(at: int) -> float | None:
         lefts = [row.cells[at].bbox.left for row in zone.rows  # type: ignore[union-attr]
@@ -2318,11 +3293,29 @@ def _centred_across(cell: Cell, zone: Zone, column: int, span: int, page: _Page)
     right = start(column + span) if column + span < max(len(r.cells) for r in zone.rows) \
         else zone.bbox.right
     if left is None or right is None:
+        return None
+    return ((cell.bbox.left - left) * page.x / page.body,
+            (right - cell.bbox.right) * page.x / page.body)
+
+
+def _flush_right(cell: Cell, row: Row, zone: Zone, column: int, span: int,
+                 page: _Page) -> bool:
+    """Whether the label of a row of a label and its amount, D2's, is set
+    flush against the amount, in a column set left — spec 0027, cause 7:
+    invoice_0001's `Total:`, printed right before its `$385.00`, in the
+    column of the items' names. The row prints its first cell and its last
+    only, the last an amount (`adapter.AMOUNT`): c0439's `Weight`, beside
+    `Approx. 95 g`, stays where the page sets it. Room before the label of
+    `FLUSH_ROOM` at least, and after it of `ALIGN_SLACK` at most,
+    `_centred_across`'s measure."""
+    if not (cell.readings and cell.readings[0].engine == ENGINE):
         return False
-    before = (cell.bbox.left - left) * page.x / page.body
-    after = (right - cell.bbox.right) * page.x / page.body
-    return (min(before, after) > CENTRED_ROOM
-            and abs(before - after) <= max(ALIGN_SLACK, 0.15 * max(before, after)))
+    printed = [at for at, other in enumerate(row.cells) if other.text.strip()]
+    if (column != 0 or printed != [0, len(row.cells) - 1] or len(row.cells) < 2
+            or not AMOUNT.fullmatch(row.cells[-1].text.strip())):
+        return False
+    room = _room(cell, zone, column, span, page)
+    return room is not None and room[0] > FLUSH_ROOM and room[1] <= ALIGN_SLACK
 
 
 def _column_aligns(zone: Zone, page: _Page, spans: dict[tuple[int, int], int],
@@ -2487,6 +3480,7 @@ def _table(zone: Zone, document: Document) -> str:
              for position, row in enumerate(zone.rows)
              if (RowRole.DATA if places[position] else row.role) is bucket]
     spaced = any(row.gap is not None for row in zone.rows)
+    pitches = _row_pitches(zone, page)
     # Spec 0012, G3a: the bars beside a cell, the rules over one that
     # `looks` did not draw, and a hatch behind a row.
     anchors = furnish.anchor(document) if document.furniture else None
@@ -2510,6 +3504,9 @@ def _table(zone: Zone, document: Document) -> str:
             elif (position, number) in drawn_spans and (position, number) in spans and \
                     _centred_across(cell, zone, number, spans[(position, number)], page):
                 drawn.append("text-align:center")
+            elif number not in numeric and number not in aligned and _flush_right(
+                    cell, row, zone, number, spans.get((position, number), 1), page):
+                drawn.append("text-align:right")
             if drawn_spans:
                 # Spec 0019, B1: each entry at the top of its drawn cell.
                 drawn.append("vertical-align:top")
@@ -2568,8 +3565,10 @@ def _table(zone: Zone, document: Document) -> str:
                                  ink=document.style.ink if document.style else None,
                                  shaded=zone.header_fill is not None)
                       if read else "")
-        if hatch is not None:
+        if hatch is not None and not _layer_draws(hatch):
             styled_row = _merged(styled_row, _hatching(hatch, page))
+        if position in pitches:
+            styled_row = _merged(styled_row, f"height:{_px(pitches[position])}")
         if any(column < len(row.cells) and row.cells[column].text.strip() for column in under):
             # The price is printed on the dish's line, not between it and
             # the line under it.
@@ -2587,7 +3586,129 @@ def _table(zone: Zone, document: Document) -> str:
         parts.append(f"<tfoot>{''.join(groups[RowRole.SUMMARY])}</tfoot>")
     css = " ".join(name for name, on in (("read", read), ("spaced", spaced)) if on)
     table = f'<table class="{css}">' if css else "<table>"
+    shares = _column_shares(zone, spans, under)
+    if shares is not None:
+        table += ("<colgroup>" + "".join(f'<col style="width:{share * 100:.1f}%">'
+                                         for share in shares) + "</colgroup>")
     return f'<div class="table-wrap">{table}{"".join(parts)}</table></div>'
+
+
+def _row_pitches(zone: Zone, page: _Page) -> dict[int, float]:
+    """Each table row's height on the page, from its placed cells' tops to
+    the next row's, on a parsed page (`_SLOTS`): the floor a row is drawn
+    at, as a row of the page holds its slot (`_Row.markup`) — the page's
+    size first, one level down (spec 0028, §10). c0112's transactions,
+    drawn tighter than printed, left the page's room under the table
+    rather than between its rows. A row's top is the median of its
+    placed cells' tops.
+
+    **A written row none of whose cells were placed sits where the placed
+    rows round it leave room** (spec 0031, step 1): the rows between two
+    placed ones share the distance between their tops evenly. c0442's
+    calendar, its first week unplaced, drew that week and the header
+    above it at their words' height, the month 272 px short. Only where
+    every row between is written, and the share is no more than the
+    tallest row the table shows between two placed rows: a blank row is
+    thinner than a written one (receipt_0010's dashed rules), and a gap
+    can hold what is drawn beside the table (c0369's legend row, beside
+    its picture). None for the rows after the last placed row, a row
+    whose next the page does not set lower, and in a table whose rows the
+    page does not set top to bottom."""
+    if _SLOTS.get() is None:
+        return {}
+    tops: list[float | None] = []
+    for row in zone.rows:
+        placed = [cell.bbox.top for cell in row.cells
+                  if cell.bbox is not None and cell.text.strip()]
+        tops.append(float(median(placed)) if placed else None)
+    known = [(position, top) for position, top in enumerate(tops) if top is not None]
+    if any(below < top for (_, top), (_, below) in zip(known, known[1:])):
+        # Not the page's rows in the page's order: c0072's form, read as
+        # one table, its rows' tops 0.53 then 0.07 of the page.
+        return {}
+    pitches = {}
+    shown = [below - top for (start, top), (end, below) in zip(known, known[1:])
+             if end == start + 1 and below > top]
+    for (start, top), (end, below) in zip(known, known[1:]):
+        share = (below - top) / (end - start)
+        if below <= top or end > start + 1 and (
+                not shown or share > max(shown)
+                or not all(any(cell.text.strip() for cell in row.cells)
+                           for row in zone.rows[start + 1:end])):
+            continue
+        for position in range(start, end):
+            pitches[position] = share * page.y
+    return pitches
+
+
+def _column_shares(zone: Zone, spans: dict[tuple[int, int], int],
+                   under: set[int]) -> list[float] | None:
+    """Each column's share of a table's width as the page sets it, on a
+    parsed page (`_SLOTS`) — the page's size first, one level down (spec
+    0028, §10): a column runs from the middle of the gap before its cells
+    to the middle of the gap after them, measured on every cell of one
+    column, whatever its alignment, its lines below included, the table's
+    own edges outside.
+
+    Left to the browser, a column took what its words asked for: c0274's
+    `Documentation, Limitations…` row, a label column and a paragraph,
+    drew the paragraph in a third of its width and four times its lines.
+    None on any other page, for a table with cells drawn under others,
+    where a column of a table of two rows or more is placed in fewer than
+    two, and where two neighbouring columns have no placed cell or their
+    cells overlap across: the widths are then not the page's to give."""
+    if _SLOTS.get() is None or zone.bbox is None or under:
+        return None
+    width = max((len(row.cells) for row in zone.rows), default=0)
+    if width < 2:
+        return None
+    lefts: list[list[float]] = [[] for _ in range(width)]
+    rights: list[list[float]] = [[] for _ in range(width)]
+    for position, row in enumerate(zone.rows):
+        if len(row.cells) != width:
+            continue
+        for column, cell in enumerate(row.cells):
+            if ((position, column) in spans or cell.bbox is None or not cell.text.strip()
+                    or (cell.span is not None and cell.span[1] > 1)):
+                continue
+            # Spec 0031, step 2: a cell's lines below it are its ink too —
+            # c0253's `PATIENT` over `Kayla Jackson`, whose column was cut
+            # at the label's right and its value wrapped.
+            boxes = [line.bbox for line in (cell, *cell.below)
+                     if line.bbox is not None and line.text.strip()]
+            lefts[column].append(min(box.left for box in boxes))
+            rights[column].append(max(box.right for box in boxes))
+    if not any(lefts):
+        return None
+    # A column's place is the page's where the page shows it in two rows,
+    # in a table of two rows or more: c0394's newsletter, read as one
+    # table, took its four columns from the nav bar alone and pressed its
+    # second column of articles to a seventh of the page.
+    written = sum(1 for row in zone.rows if any(cell.text.strip() for cell in row.cells))
+    if written >= 2 and any(len(found) < 2 for found in lefts):
+        return None
+    bounds = [min([zone.bbox.left] + lefts[0])]
+    for column in range(width - 1):
+        # A column none of whose cells the page placed takes the room
+        # between its neighbours' ink: c0274's paragraph, everything right
+        # of its label's.
+        if rights[column] and lefts[column + 1]:
+            before, after = max(rights[column]), min(lefts[column + 1])
+            if after <= before:
+                return None
+            bounds.append((before + after) / 2)
+        elif rights[column]:
+            bounds.append(max(rights[column]))
+        elif lefts[column + 1]:
+            bounds.append(min(lefts[column + 1]))
+        else:
+            return None
+    bounds.append(max([zone.bbox.right] + rights[-1]))
+    shares = [bounds[i + 1] - bounds[i] for i in range(width)]
+    total = sum(shares)
+    if total <= 0 or any(share <= 0 for share in shares):
+        return None
+    return [share / total for share in shares]
 
 
 ROWS_CSS = (
@@ -2629,6 +3750,250 @@ OWN_FACE = {
 """The family an entry or a Zone set in its own face is drawn in — spec
 0012, G7: a sans Zone on a serif page, the house's own; script, a joined
 hand. Quoted singly, since it is drawn in a `style` attribute."""
+
+PARSED_SANS = "'Helvetica Neue', Helvetica, Arial, sans-serif"
+"""The sans a page the parser read is drawn in — spec 0028. The house's,
+the system face, sets a line wider than the page's: at a body's size it
+is drawn in its text cut, whose letters and spaces are a tenth wider
+than at display sizes (`a` 0.55em at 12px, 0.50em at 100px, measured in
+headless Chrome). Over the 159 dev pages set in a sans, a line printed
+on the page and set again in the house face at the measured size came
+out 6% wider at the median, wider by more than 5% on 86 pages and by
+more than 10% on 23; a column the page fills to its edge then breaks a
+line the page does not. Set in Helvetica Neue, 0.99 at the median, 27
+pages and 5. The corpus's sans pages are set in Helvetica Neue,
+Helvetica, Arial and Avenir Next above all."""
+
+_SANS: ContextVar[str] = ContextVar("_SANS", default=OWN_FACE["sans"])
+"""The sans this render draws in: `PARSED_SANS` on a page the parser
+read, the house's on any other — set by `render`."""
+
+DISPLAY_PX = 18.0
+"""The size from which a parsed sans page's type keeps the house face
+(`_display`). The system face is drawn in its display cut from about
+20px, tighter than its text cut: over a pangram with its figures and
+capitals, 0.513em a letter at 14px and 0.482 at 24, where Helvetica
+Neue is 0.498 at every size (headless Chrome). The two cross at 18px.
+Set in Helvetica Neue, a headline the page prints narrow broke a line
+more on four dev pages — c0419's condensed one, c0345's light one —
+while no body text broke more anywhere."""
+
+_DISPLAY: ContextVar[float | None] = ContextVar("_DISPLAY", default=None)
+"""The body's size on a parsed page set in a sans, for `_display`; None
+on any other page — set by `render`."""
+
+_SLOTS: ContextVar[frozenset[BBox] | None] = ContextVar("_SLOTS", default=None)
+"""On a page the parser read, the frames more than one Zone is drawn in
+(`_shared`); None on any other page — set by `render`.
+
+**Where set, the page is drawn top-down, the page's size first** (spec
+0028, §10): every row of every stack holds its slot on the page
+(`_Row.markup`), from its top to the next row's, rows the page sets one
+inside another holding their box together (`_nested`), so the page's
+height is the page's and only content too big for its slot pushes what
+follows down; a row of parts the page sets side by side never wraps,
+each part as wide as the page sets it (`_reserved`, `SLOTTED_CSS`,
+`_beside_rows`, `_crosses`); a Zone is measured from a frame only when
+the frame is its own, and padded from all its content (`_own_frame`,
+`_reach`); and a table's columns and rows take the page's widths and
+heights (`_column_shares`, `_row_pitches`).
+Measured first, over the 200 panel pages of M3-D2-panel: of what the
+80 pages drawn a tenth or more too tall added, 4% was type set longer
+than printed, the rest space the render drew round it."""
+
+SLOTTED_CSS = (".band { flex-wrap:nowrap; }"
+               " section.zone > :last-child, section.zone > .zone-body > :last-child"
+               " { margin-bottom:0; }")
+"""What a page drawn top-down (`_SLOTS`) changes in the stylesheet: the
+parts of a row stay side by side, and a part's last block draws no margin
+below it — spec 0030, step 2: the slot gives the page's gap after the
+part, and the margin added to it (`BELOW_MARGIN`)."""
+
+
+FIT_STEP = 0.02
+"""How much of its size a block's type gives up at each step of `FIT_JS`."""
+
+FIT_FLOOR = 0.7
+"""The least share of its size `FIT_JS` sets a block's type at. A block
+that still runs to more lines than the page prints there is left as it was:
+its count, or its room, is not the page's. Measured over the 231 dev pages
+with no floor: of 231 blocks fitted, 219 come to rest at 0.7 or more; the
+thin tail below mixes a size measured wrong (c0571's `MOST LOVED`, drawn at
+28 px over 9 px of ink) with a count the page does not hold (c0409's
+three-line title, one entry) and a face or a box narrower than the page's
+(c0427's Georgia against a narrower serif)."""
+
+FIT_JS = f"""<script>
+window.addEventListener('load', function () {{
+  function lines(el) {{
+    var count = 0, rects = el.getClientRects();
+    for (var i = 0; i < rects.length; i++) if (rects[i].width > 0) count++;
+    return count;
+  }}
+  var all = document.querySelectorAll('[data-lines]');
+  for (var i = 0; i < all.length; i++) {{
+    var el = all[i], printed = +el.getAttribute('data-lines');
+    if (lines(el) <= printed) continue;
+    var look = getComputedStyle(el), size = parseFloat(look.fontSize),
+        body = parseFloat(look.getPropertyValue('--body')), scale = 1, held = false;
+    while (!held && scale - {FIT_STEP} >= {FIT_FLOOR} - 1e-9) {{
+      scale -= {FIT_STEP};
+      el.style.fontSize = size * scale + 'px';
+      if (body) el.style.setProperty('--body', body * scale + 'px');
+      held = lines(el) <= printed;
+    }}
+    if (held) el.setAttribute('data-fit', scale.toFixed(2));
+    else {{ el.style.fontSize = ''; el.style.removeProperty('--body'); }}
+  }}
+}});
+</script>
+"""
+"""Spec 0028, §11: every line as printed, its type sized to fit its box
+(`docs/agents/review-criteria.md`, 4). Each block of a page drawn top-down
+is marked with the lines the page prints it in (`_lines`); where the
+browser sets it in more, its type comes down `FIT_STEP` at a time until it
+takes no more, or is left as it was at `FIT_FLOOR`. Measured in the page,
+so it holds for whatever face, weight, size and room the block is drawn
+in; on `load`, once every picture beside it has its size."""
+
+HEIGHT_JS = f"""<script>
+window.addEventListener('load', function () {{
+  var body = document.body, doc = document.querySelector('.doc');
+  if (!doc) return;
+  function px(v) {{ return parseFloat(v) || 0; }}
+  var stacks = [], placed = doc.querySelectorAll('[data-slot]');
+  for (var i = 0; i < placed.length; i++)
+    if (stacks.indexOf(placed[i].parentElement) < 0) stacks.push(placed[i].parentElement);
+  stacks.forEach(function (stack) {{
+    for (var c = stack.firstElementChild; c; c = c.nextElementSibling) {{
+      c.__slot = c.hasAttribute('data-slot') ? +c.getAttribute('data-slot')
+               : c.offsetHeight + px(getComputedStyle(c).marginBottom);
+      c.__gives = c.hasAttribute('data-slot') && !c.hasAttribute('data-extent');
+    }}
+  }});
+  var H = +body.getAttribute('data-height') || 0,
+      foot = [doc, body].map(function (e) {{ return px(getComputedStyle(e).paddingBottom); }});
+  function bottom() {{
+    return body.getBoundingClientRect().bottom + window.scrollY + px(getComputedStyle(body).marginBottom);
+  }}
+  function settle() {{
+    for (var i = stacks.length - 1; i >= 0; i--) {{
+      var debt = 0, chain = [];
+      for (var c = stacks[i].firstElementChild; c; c = c.nextElementSibling) {{
+        if (c.__slot === undefined) continue;
+        var room = c.__slot - debt;
+        c.style.marginBottom = '0px';
+        if (c.__gives) c.style.minHeight = Math.max(0, room) + 'px';
+        var tall = c.offsetHeight;
+        c.style.marginBottom = Math.max(0, room - tall) + 'px';
+        debt = Math.max(0, tall - room);
+        if (debt <= 1) chain = [];
+        else if (tall > c.__slot + 1) chain.push(c);
+      }}
+      stacks[i].__chain = chain;
+    }}
+    if (!H) return 0;
+    doc.style.paddingBottom = foot[0] + 'px'; body.style.paddingBottom = foot[1] + 'px';
+    var over = bottom() - H, inside = Math.min(over, foot[0]);
+    doc.style.paddingBottom = foot[0] - inside + 'px';
+    if (over > inside) body.style.paddingBottom = Math.max(0, foot[1] - (over - inside)) + 'px';
+    return bottom() - H;
+  }}
+  function reaching(stack) {{
+    var out = [];
+    (stack.__chain || []).forEach(function (row) {{
+      var inner = [];
+      stacks.forEach(function (s) {{
+        if (s !== stack && row.contains(s) && s.__chain.length && !stacks.some(function (q) {{
+              return q !== s && q !== stack && row.contains(q) && q.contains(s); }}))
+          inner = inner.concat(reaching(s));
+      }});
+      out = out.concat(inner.length ? inner : [row]);
+    }});
+    return out;
+  }}
+  function zones(row) {{
+    var all = Array.prototype.filter.call(row.querySelectorAll('section'), function (s) {{
+      var held = s.parentElement.closest('section');
+      return !held || !row.contains(held); }});
+    if (row.classList.contains('nest')) return all;
+    var end = row.getBoundingClientRect().top + row.__slot,
+        past = all.filter(function (s) {{ return s.getBoundingClientRect().bottom > end + 1; }});
+    return past.length ? past : all;
+  }}
+  var over = settle(), parts = [];
+  if (over > 1) {{
+    reaching(doc).forEach(function (row) {{
+      zones(row).forEach(function (s) {{ if (parts.indexOf(s) < 0) parts.push(s); }}); }});
+    var was = parts.map(function (s) {{
+      var look = getComputedStyle(s);
+      return [s.style.fontSize, s.style.getPropertyValue('--body'),
+              px(look.fontSize), px(look.getPropertyValue('--body'))]; }});
+    function sized(scale) {{
+      parts.forEach(function (s, k) {{
+        s.style.fontSize = scale < 1 ? was[k][2] * scale + 'px' : was[k][0];
+        if (scale < 1 && was[k][3]) s.style.setProperty('--body', was[k][3] * scale + 'px');
+        else if (was[k][1]) s.style.setProperty('--body', was[k][1]);
+        else s.style.removeProperty('--body');
+      }});
+    }}
+    var scale = 1;
+    while (parts.length && over > 1 && scale - {FIT_STEP} >= {FIT_FLOOR} - 1e-9) {{
+      scale -= {FIT_STEP}; sized(scale); over = settle();
+    }}
+    if (over > 1) {{ sized(1); over = settle(); }}
+    else parts.forEach(function (s) {{ s.setAttribute('data-fit', scale.toFixed(2)); }});
+  }}
+  if (over > 1) {{
+    var named = parts.map(function (s) {{ return (s.textContent || '').trim().slice(0, 24); }})
+                     .filter(Boolean);
+    body.setAttribute('data-over', Math.round(over) + ' px: ' + (parts.length
+        ? parts.length + ' Zones at {FIT_FLOOR} still run long: ' + named.slice(0, 3).join(' | ')
+        : 'no Zone runs past its room'));
+  }}
+}});
+</script>
+"""
+"""Spec 0029: the page's height as a budget. Run after `FIT_JS`, on a page
+drawn top-down (`_SLOTS`), in three steps.
+
+1. **The gaps first.** In every stack, deepest first, a row that runs past
+   its slot (`_Row.markup`) takes its overflow out of the rows under it,
+   their room and their gap, before it pushes anything down; a rule
+   between two rows gives up its gap too, and a box keeps its own size
+   (`data-extent`). The rows above keep their place.
+   Then the page's foot is what is left of the page's height
+   (`data-height`, `_height`): inside its frame first, then below it.
+2. **Then the type, only where the page would grow.** Where the page is
+   still taller than its height, the Zones whose overflow reaches the
+   foot — in a row that runs past its slot, nothing under it with the room
+   to take it — come down together `FIT_STEP` at a time, each part
+   re-settled, to `FIT_FLOOR`; where the page still does not hold, they are
+   left as they were.
+3. **What is left is named** (`data-over` on `<body>`): by how much, and
+   the Zones the type could not bring back, or that no part runs long, the
+   excess being in what the render draws round the rows.
+
+Measured over the 231 dev pages drawn as `H10`, 104 at the page's height
+within 2%: closing the gaps alone brings 193 there; with the type after
+them, 217, the type changed on 29 pages, 0.76 the least. The type first
+instead changes it on 166 pages, for overflows the gap below takes anyway;
+every stack against `.doc`'s alone moves 3 pages. By eye, on 40 pages
+(spec 0029, §8): 18 better, 2 mixed, 2 worse, 18 the same."""
+
+
+def _own_face(face: str) -> str:
+    """The family a Zone or an entry set in its own `face` is drawn in."""
+    return _SANS.get() if face == "sans" else OWN_FACE[face]
+
+
+def _display(size: float | None) -> str:
+    """The house face, as a rule, for type drawn `size` ems of the body
+    across on a parsed sans page, where that is `DISPLAY_PX` or more."""
+    body = _DISPLAY.get()
+    if body is None or size is None or size * body < DISPLAY_PX:
+        return ""
+    return f"font-family:{OWN_FACE['sans']}"
 
 
 def _leader(row: Row, page: _Page) -> str:
@@ -3655,12 +5020,14 @@ def _prose(zone: Zone, document: Document) -> str:
     # broken where the page breaks them.
     aligns = _block_aligns(zone, document)
     lane = _lane(zone, document)
+    insets = _INSETS.get().get(id(zone), [])
     parts = []
     for is_item, run in groupby(blocks, key=lambda b: b.kind == "item"):
         if is_item:
             listed = list(run)
-            items = "".join(f"<li{_li_style(b, document, _styled(spacing[id(b)][0]))}>"
-                            f"{_lines(b, document, lane)}</li>" for b in listed)
+            items = "".join(_inset_into(
+                f"<li{_li_style(b, document, _styled(spacing[id(b)][0]))}>"
+                f"{_lines(b, document, lane)}</li>", b, insets, document) for b in listed)
             # The list's own margin below gives way, as a paragraph's does.
             closed = spacing[id(listed[-1])][1]
             parts.append(f"<ul{_styled('margin-bottom:0' if closed else '')}>"
@@ -3675,8 +5042,127 @@ def _prose(zone: Zone, document: Document) -> str:
                 if id(b) in onto:
                     cut = drawn.rindex("</")
                     drawn = drawn[:cut] + _chips_on(b, onto[id(b)], document) + drawn[cut:]
-                parts.append(drawn)
+                parts.append(_inset_into(drawn, b, insets, document))
     return "".join(parts)
+
+
+@dataclass(frozen=True)
+class _Inset:
+    """A picture the page sets inside a text Zone, beside its lines
+    (`_insets`): drawn at the start of the Block it is set beside,
+    floated to its side, `down` below the Block's top and `gap` from its
+    lines; `cap` where it is the Block's first letter."""
+
+    picture: Zone
+    block: Block
+    side: str
+    down: float
+    gap: float
+    cap: bool
+
+
+_INSETS: ContextVar[dict[int, list[_Inset]]] = ContextVar("_INSETS", default={})
+"""The pictures drawn inside their text Zone, by the Zone's id, while
+`_body` draws the page (`_insets`)."""
+
+
+def _insets(document: Document) -> dict[int, list[_Inset]]:
+    """The pictures a parsed page (`_SLOTS`) sets inside a prose Zone,
+    beside its lines — spec 0030, 1b: c0509's icon before each venue
+    line, c0399's and c0407's drop caps, c0008's box numbers before their
+    fields. Each lies within the Zone's box, and the Zone's lines set beside
+    it all start past its right edge (or end before its left): the text
+    runs beside it. Drawn on its own row under the Zone, each added its
+    height and stood apart from the line it marks.
+
+    **A picture at a Block's top, beside its first line and `CAP_LINES`
+    of its lines or more, is the Block's first letter** (spec 0019, C4's
+    rule): the parser reads the letter into the line's text — c0399's
+    `Every`, its box starting past the `E` — so the text keeps it, and the
+    picture draws it (`INSET_CSS`). An icon stands beside one line:
+    c0509's pin beside `Accessible entrance`, 17 px against the line's
+    8 px of ink, is no letter. A picture beside no line, or in a Zone
+    of any other Kind, is drawn as before."""
+    if _SLOTS.get() is None:
+        return {}
+    page = _page(document)
+    hosts = [zone for zone in document.zones
+             if zone.kind is Kind.PROSE and zone.bbox is not None and zone.blocks]
+    found: dict[int, list[_Inset]] = {}
+    for picture in document.zones:
+        box = picture.bbox
+        if (picture.kind is not Kind.FIGURE or not picture.pixels or box is None
+                or (picture.graphic_kind or "figure") in MARKS):
+            continue
+        holding = [zone for zone in hosts if zone.bbox is not None
+                   and zone.bbox.left - SLACK <= box.left and box.right <= zone.bbox.right + SLACK
+                   and zone.bbox.top - SLACK <= box.top and box.bottom <= zone.bbox.bottom + SLACK]
+        if not holding:
+            continue
+        host = min(holding, key=lambda z: (z.bbox.right - z.bbox.left) * (z.bbox.bottom - z.bbox.top)
+                   if z.bbox is not None else 0.0)
+        beside = [(block, line) for block in host.blocks for line in block.lines
+                  if line.bbox is not None and _overlaps_down(line.bbox, box)]
+        if not beside:
+            continue
+        lines = [line.bbox for _, line in beside if line.bbox is not None]
+        if all(line.left >= box.right - SLACK / 4 for line in lines):
+            side, gap = "left", (min(line.left for line in lines) - box.right) * page.x
+        elif all(line.right <= box.left + SLACK / 4 for line in lines):
+            side, gap = "right", (box.left - max(line.right for line in lines)) * page.x
+        else:
+            continue
+        block = min(beside, key=lambda pair: pair[1].bbox.top if pair[1].bbox else 0.0)[0]
+        first = block.lines[0].bbox
+        if first is None:
+            continue
+        cap = (side == "left" and box.top <= first.bottom
+               and sum(1 for own, _ in beside if own is block) >= CAP_LINES
+               and block.lines[0].text[:1].isalpha())
+        found.setdefault(id(host), []).append(_Inset(
+            picture, block, side, max(0.0, (box.top - first.top) * page.y), max(0.0, gap), cap))
+    return found
+
+
+def _overlaps_down(line: BBox, box: BBox) -> bool:
+    """Whether a printed line stands beside `box`: a third of its height
+    or more within the box's."""
+    return min(line.bottom, box.bottom) - max(line.top, box.top) >= (line.bottom - line.top) / 3
+
+
+def _inset_into(drawn: str, block: Block, insets: list[_Inset], document: Document) -> str:
+    """`drawn`, the Block's element, with the pictures set beside it
+    (`_insets`) floated at its start, its first letter left to the
+    picture where the picture is that letter."""
+    own = [inset for inset in insets if inset.block is block]
+    if not own:
+        return drawn
+    page = _page(document)
+    pictures = "".join(
+        f'<img class="inset" src="data:image/png;base64,{inset.picture.pixels}"'
+        f' alt="{html.escape(inset.picture.graphic_kind or "figure")}"'
+        f' style="float:{inset.side};clear:{inset.side};height:auto;'
+        f'width:{_px((inset.picture.bbox.right - inset.picture.bbox.left) * page.x)};'
+        + (f'margin:{_px(inset.down)} {_px(inset.gap)} 0 0"' if inset.side == "left"
+           else f'margin:{_px(inset.down)} 0 0 {_px(inset.gap)}"') + ">"
+        for inset in own if inset.picture.bbox is not None)
+    opened = drawn.index(">") + 1
+    head = drawn[:opened]
+    if any(inset.cap for inset in own):
+        head = (head.replace(' class="', ' class="capped ', 1) if ' class="' in head
+                else head[:-1] + ' class="capped">')
+    return head + pictures + drawn[opened:]
+
+
+CAP_LINES = 2
+"""How many of its Block's lines a picture set at the Block's top stands
+beside, at least, to be its first letter (`_insets`): a drop cap is set
+two lines deep or more (spec 0019, C4), c0399's three, c0407's four."""
+
+INSET_CSS = ".capped::first-letter { font-size:0; }"
+"""A Block's first letter where a picture set beside it draws it
+(`_insets`): kept in its word, for `project()` reads the word, and drawn
+by the picture alone."""
 
 
 def _on_its_line(blocks: list[Block]) -> dict[int, list[Block]]:
@@ -3907,11 +5393,13 @@ def _on_disc(zone: Zone, disc: Furniture, document: Document) -> str:
              "justify-content:center", "border:0", "padding:0", "border-radius:50%",
              "letter-spacing:normal", "font-weight:400", "line-height:1.15",
              f"width:{_px((disc.bbox.right - disc.bbox.left) * page.x)}",
-             f"height:{_px((disc.bbox.bottom - disc.bbox.top) * page.y)}",
-             f"background:{_rgb(disc.color)}"]
+             f"height:{_px((disc.bbox.bottom - disc.bbox.top) * page.y)}"]
+    painted = not _layer_draws(disc)
+    if painted:
+        parts.append(f"background:{_rgb(disc.color)}")
     if inks:
         parts.append(f"color:{_rgb(Counter(inks).most_common(1)[0][0])}")
-    if disc.ring is not None and disc.second is not None:
+    if painted and disc.ring is not None and disc.second is not None:
         # The ring the page draws round it, clear of it.
         gap, width = disc.ring[0] * page.x, (disc.ring[0] + disc.ring[1]) * page.x
         ground = document.style.page_bg if document.style is not None else (255, 255, 255)
@@ -3970,6 +5458,8 @@ def _look(cell: Cell | None, *, sized: bool = True, bold: bool = False,
     parts = []
     if sized and look.size is not None and abs(look.size - 1.0) >= SIZE_STEP:
         parts.append(f"font-size:calc({look.size:.2f} * var(--body, 1em))")
+        if look.face is None and _display(look.size):
+            parts.append(_display(look.size))
     if look.bold and not bold:
         parts.append("font-weight:700")
     elif bold and look.bold is False:
@@ -3979,7 +5469,7 @@ def _look(cell: Cell | None, *, sized: bool = True, bold: bool = False,
     if look.caps:
         parts.append("font-variant:small-caps")
     if look.face in OWN_FACE:
-        parts.append(f"font-family:{OWN_FACE[look.face]}")
+        parts.append(f"font-family:{_own_face(look.face)}")
     if (house is not None and look.color is not None and look.fill is None
             and _apart(look.color, house) > COLOUR_APART):
         parts.append(f"color:{_rgb(look.color)}")
@@ -4061,12 +5551,43 @@ def _common_look(cells: list[Cell], *, sized: bool = True, bold: bool = False,
 
 def _li_style(block: Block, document: Document, spaced: str = "") -> str:
     """A list item's `style`, its own look added to any it already has."""
-    looked = _common_look(block.lines, house=_house(document))
+    looked = ";".join(part for part in (_common_look(block.lines, house=_house(document)),
+                                        _leading(block, document)) if part)
     if not looked:
         return spaced
     if spaced:
         return spaced[:-1] + ";" + looked + '"'
     return f' style="{looked}"'
+
+
+def _leading(block: Block, document: Document) -> str:
+    """A Block's line height as the page prints its lines, on a page drawn
+    top-down (`_SLOTS`) — spec 0030, step 2: the median distance from one
+    placed line's top to the next's. Over 493 dev prose Zones the house's
+    1.5 drew the pitch 0.90 to 1.18 of the page's (deciles). '' for a
+    Block of one placed line, or one whose lines the page does not set
+    one under another at a pitch a line can hold (`LEADING`)."""
+    if _SLOTS.get() is None:
+        return ""
+    boxes = [line.bbox for line in block.lines if line.bbox is not None]
+    if len(boxes) < 2 or len(boxes) < len(block.lines):
+        return ""
+    pitches = [b.top - a.top for a, b in zip(boxes, boxes[1:])]
+    if any(pitch <= 0 for pitch in pitches):
+        return ""
+    page = _page(document)
+    pitch = median(pitches) * page.y
+    ink = median(box.bottom - box.top for box in boxes) * page.y
+    if not LEADING[0] * ink <= pitch <= LEADING[1] * ink:
+        return ""
+    return f"line-height:{pitch:.1f}px"
+
+
+LEADING = (1.05, 3.0)
+"""The pitch a Block's lines are drawn at, as a share of their ink's
+height, within which it is the page's leading (`_leading`): closer, the
+lines overlap; further apart, the page sets space between them that is
+not leading."""
 
 
 def _block(block: Block, document: Document, spacing: str = "",
@@ -4078,12 +5599,17 @@ def _block(block: Block, document: Document, spacing: str = "",
         looked = _common_look(block.lines, sized=False, bold=True, house=_house(document))
         measured = _heading_size(block)
         size = f"font-size:{measured:.2f}em" if measured else ""
-        both = ";".join(part for part in (size, looked, spacing) if part)
+        if "font-family" not in looked:
+            size = ";".join(part for part in (size, _display(measured or 1.6)) if part)
+        both = ";".join(part for part in (size, looked, spacing, _leading(block, document))
+                        if part)
         return f"<h1{_styled(both)}>{_lines(block, document, lane)}</h1>"
     looked = _common_look(block.lines, house=_house(
         document, muted=block.kind == "attribution"))
-    style = _styled(";".join(part for part in (looked, spacing,
-                                                _indent(block, _page(document))) if part))
+    leading = _leading(block, document)
+    indent = _hanging(block, _page(document)) or _indent(block, _page(document))
+    style = _styled(";".join(part for part in (looked, spacing, indent, leading)
+                             if part))
     if block.kind == "quote":
         return f"<blockquote{style}>{_lines(block, document, lane)}</blockquote>"
     if block.kind == "attribution":
@@ -4091,7 +5617,7 @@ def _block(block: Block, document: Document, spacing: str = "",
     cap = _cap(block, document)
     if cap:
         style = _styled(";".join(part for part in (
-            looked, spacing, _indent(block, _page(document)), cap) if part))
+            looked, spacing, indent, cap, leading) if part))
         return f'<p class="cap"{style}>{_lines(block, document, lane)}</p>'
     if block.kind in KEEPS_ITS_LINES:
         house = _house(document)
@@ -4260,6 +5786,38 @@ disputed cell renders wrapped in a `<span>` and the hyphen is then inside it.
 
 def _lines(block: Block, document: Document, lane: _Lane | None = None,
            ink: tuple[int, int, int] | None = None) -> str:
+    """The block's lines (`_line_markup`); on a page the parser read, held
+    to as many lines as the page prints — spec 0028, §11: `data-lines`,
+    which `FIT_JS` sets the type to."""
+    markup = _line_markup(block, document, lane, ink)
+    printed = [line for line in block.lines if line.display != "cap"]
+    if _SLOTS.get() is None or not printed or not all(
+            _one_line(line, block, _page(document)) for line in printed):
+        return markup
+    return f'<span data-lines="{len(printed)}">{markup}</span>'
+
+
+ONE_LINE = 1.6
+"""How many of its size an entry's box stands at most, to be one printed
+line (`_one_line`). Over the 231 dev pages' 5,664 placed entries, a line's
+box stands 0.7 to 1.3 of its size, few stand 1.4 to 1.5, fewest 1.6, and
+from 1.7 the entries the parser gave two or more lines as one: c0545's
+headline 1.8, c0409's three-line title 2.8."""
+
+
+def _one_line(line: Cell, block: Block, page: _Page) -> bool:
+    """Whether an entry is one printed line, so its block can be held to
+    the count (`_lines`). Not where the parser gave it no box — a paragraph
+    as one entry, c0522's conditions — nor where its box stands more than
+    `ONE_LINE` of its size: how many lines it is printed in is not known."""
+    if line.bbox is None:
+        return False
+    size = (line.look.size if line.look is not None and line.look.size else _drawn_size(block))
+    return (line.bbox.bottom - line.bbox.top) * page.y <= ONE_LINE * size * page.body
+
+
+def _line_markup(block: Block, document: Document, lane: _Lane | None = None,
+                 ink: tuple[int, int, int] | None = None) -> str:
     """The block's lines, reflowed unless its kind keeps them.
 
     **Reflowing must not delete the per-line Cells** — they are what a
@@ -4270,7 +5828,9 @@ def _lines(block: Block, document: Document, lane: _Lane | None = None,
     **Given its lane, a line the page breaks stays broken** — spec 0012, G6,
     `_broken` — and a line it sets flush right on its own is drawn so.
     """
-    rendered = [_cell(line, document) for line in block.lines]
+    hanging = bool(_hanging(block, _page(document)))
+    rendered = [_cell(line, document, hang=hanging and index == 0)
+                for index, line in enumerate(block.lines)]
     # Spec 0013 step 3c: a line set `TWO_SIZES` from its block's size is
     # not noise in the measure but a size of its own — `pricing_0017`'s
     # `£0` beside its `/ month`.
@@ -4357,7 +5917,13 @@ which a space join never produces — `</strong> <strong>` does not match.
 """
 
 
-def _cell(cell: Cell, document: Document, extra: str = "") -> str:
+def _cell(cell: Cell, document: Document, extra: str = "", hang: bool = False) -> str:
+    """One value (`_drawn_cell`), marked where a shape of the layer is
+    placed by it (`_marked`)."""
+    return _anchored(id(cell), _drawn_cell(cell, document, extra, hang))
+
+
+def _drawn_cell(cell: Cell, document: Document, extra: str = "", hang: bool = False) -> str:
     """Render one value, applying any Correction anchored to its pixels.
 
     A Correction wins over every Engine reading; the readings it displaced stay
@@ -4386,7 +5952,83 @@ def _cell(cell: Cell, document: Document, extra: str = "") -> str:
             f'title="also read as: {html.escape(alt)}">'
             f"{_chip(cell, _runs(cell), document, extra)}</span>"
         )
+    if cell.tabs and cell.bbox is not None:
+        return _chip(cell, _tabbed(cell, document, hang), document, extra)
     return _chip(cell, _runs(cell), document, extra)
+
+
+def _tabbed(cell: Cell, document: Document, hang: bool = False) -> str:
+    """A line set in columns as the page sets it — spec 0034: each part
+    but the last as wide as from where the page starts it to where it
+    starts the next (`Cell.tabs`), so the next starts where the page starts
+    it; where a part is drawn longer than printed, the next follows it,
+    never over it. A part keeps its marks and its sizes.
+
+    A line alone is a row (`inline-flex`, the line's width): where the
+    parts are drawn wider than the line, the steps narrow, never the last
+    part, and the line does not wrap — c0029's `Name` and its value,
+    c0511's `9 min`.
+    A hanging number (`hang`, `_hanging`) stands inline before its text,
+    which wraps under the text, not under the number."""
+    assert cell.tabs is not None and cell.bbox is not None
+    page = _page(document)
+    starts = [0] + [at for at, _ in cell.tabs]
+    xs = [cell.bbox.left] + [x for _, x in cell.tabs]
+    sizes = cell.look.sizes if cell.look is not None and cell.look.sizes else ()
+    bounds = sorted(set(starts) | {at for at, _ in sizes})
+
+    def size_at(offset: int) -> float:
+        return next((size for at, size in reversed(sizes) if at <= offset), 1.0)
+
+    parts: list[list[str]] = [[] for _ in starts]
+    for bound, (size, segment) in zip(bounds, _cut(cell.runs, tuple(
+            (bound, size_at(bound)) for bound in bounds))):
+        if not segment:
+            continue
+        inner = _marked(segment)
+        if sizes:
+            inner = f'<span style="font-size:{_calc(size)}">{inner}</span>'
+        parts[max(k for k, start in enumerate(starts) if start <= bound)].append(inner)
+    out = []
+    for k, part in enumerate(parts):
+        inner = "".join(part)
+        step = _px((xs[k + 1] - xs[k]) * page.x) if k + 1 < len(parts) else ""
+        if hang and step:
+            # Its own first line is not indented: `text-indent` is
+            # inherited, and the hanging paragraph's would move the number
+            # out by its width again. Drawn longer than printed, it keeps
+            # a space before the next (`TAB_SPACE`).
+            inner = (f'<span style="display:inline-block;text-indent:0;box-sizing:border-box;'
+                     f'padding-right:{TAB_SPACE};min-width:{step}">{inner}</span>')
+        elif not hang:
+            inner = (f'<span style="flex:0 1 {step};box-sizing:border-box;'
+                     f'padding-right:{TAB_SPACE}">{inner}</span>' if step
+                     else f'<span style="flex:1 0 auto">{inner}</span>')
+        out.append(inner)
+    if hang:
+        return "".join(out)
+    return f'<span style="display:inline-flex;width:100%;text-indent:0">{"".join(out)}</span>'
+
+
+
+TAB_SPACE = ".3em"
+"""The least room between a part of a line set in columns and the next
+(`_tabbed`), about a word space: the part's box is at least as wide as the
+page's step, room included, so where it fits it ends where the page starts
+the next part."""
+
+
+def _hanging(block: Block, page: _Page) -> str:
+    """A paragraph whose first line steps across a gap to where its next
+    lines start, set with a hanging indent — spec 0034: c0281's `1.` before
+    `Main roof.`, the rest of the item under `Main roof.`; `locate._tabs`
+    marks such a first line only."""
+    first = block.lines[0] if block.lines else None
+    if (block.kind in KEEPS_ITS_LINES or len(block.lines) < 2 or first is None
+            or not first.tabs or first.bbox is None):
+        return ""
+    into = (first.tabs[0][1] - first.bbox.left) * page.x
+    return f"padding-left:{_px(into)};text-indent:-{_px(into)}"
 
 
 def _chip(cell: Cell, inner: str, document: Document, extra: str = "") -> str:
@@ -4401,8 +6043,8 @@ def _chip(cell: Cell, inner: str, document: Document, extra: str = "") -> str:
     across = ((box.left - chip.left) + (chip.right - box.right)) / 2 * page.x
     down = ((box.top - chip.top) + (chip.bottom - box.bottom)) / 2 * page.y
     corner = (look.radius or 0.0) * (chip.bottom - chip.top) * page.y
-    parts = [f"background:{_rgb(look.fill)}", f"padding:{_px(down)} {_px(across)}",
-             f"border-radius:{_px(corner)}"]
+    parts = ([] if _layer_fill(chip, look.fill) else [f"background:{_rgb(look.fill)}"]) \
+        + [f"padding:{_px(down)} {_px(across)}", f"border-radius:{_px(corner)}"]
     if look.color is not None:
         parts.append(f"color:{_rgb(look.color)}")
     if extra:

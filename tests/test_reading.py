@@ -229,3 +229,46 @@ class TestFacesFramesUnread:
     @needs_chrome
     def test_unread_marks_are_counted(self) -> None:
         assert read(page("<p><span class=disputed data-alt='x'>NP-2291</span> ok</p>")).unread == 1
+
+
+class TestThePaintUnderAWord:
+    """Spec 0035, step 0: a word's ground and a box's are the paint under
+    their centre, whatever element draws it, read the same on both sides."""
+
+    SHAPE = ("<div style='position:absolute;left:0;top:{top}px;width:400px;height:60px;"
+             "background:rgb(20, 40, 160)'></div>")
+
+    @needs_chrome
+    def test_a_shape_drawn_from_elsewhere_is_the_words_ground(self) -> None:
+        detail = read(page(self.SHAPE.format(top=0) + "<p style='position:relative'>on it</p>"
+                           "<p style='margin-top:80px'>off it</p>",
+                           "body{margin:0;padding:10px}"))
+        assert [(word.text, word.ground) for word in detail.words] == [
+            ("on", "rgb(20, 40, 160)"), ("it", "rgb(20, 40, 160)"),
+            ("off", "rgb(255, 255, 255)"), ("it", "rgb(255, 255, 255)")]
+
+    @needs_chrome
+    def test_a_word_below_the_window_reads_its_ground(self) -> None:
+        detail = read(page(self.SHAPE.format(top=3400)
+                           + "<p style='position:absolute;top:3410px;margin:0'>deep</p>"
+                           + "<div style='height:3600px'></div>"))
+        (word,) = detail.words
+        assert word.rect[1] > 3000
+        assert word.ground == "rgb(20, 40, 160)"
+
+    @needs_chrome
+    def test_a_boxs_ground_is_the_paint_beneath_it(self) -> None:
+        detail = read(page(self.SHAPE.format(top=0)
+                           + "<p style='position:relative;margin:10px;width:200px;"
+                             "border:2px solid #000'>framed</p>",
+                           "body{margin:0}"))
+        framed = [box for box in detail.boxes if box.fill is None]
+        assert [box.ground for box in framed] == ["rgb(20, 40, 160)"]
+
+    @needs_chrome
+    def test_a_rows_fill_is_its_cells_ground(self) -> None:
+        """The hit test leaves out a table's rows; c0063's total row."""
+        detail = read(page("<table><tbody><tr style='background:rgb(0, 0, 0)'>"
+                           "<td style='color:#fff'>total</td></tr></tbody></table>"))
+        (word,) = detail.words
+        assert word.ground == "rgb(0, 0, 0)"

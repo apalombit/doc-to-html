@@ -318,6 +318,15 @@ class Cell:
     drop cap: spec 0019, C4; set by `dropcap.read`. None for every line
     that flows with its paragraph."""
 
+    tabs: tuple[tuple[int, float], ...] | None = None
+    """Where the entry's one printed line steps across a gap to a column —
+    spec 0034: each part's first character after the first, in the Cell's
+    text, and where the page starts that part, its left edge as a share of
+    the page's width. probe_email's `From Sofia Lindqvist` is `((5,
+    0.107),)`, the name in the column `To` and `Cc` set their names in.
+    Set by `locate` on a parsed page; None for a line set in one run of
+    words, which is most lines. Display only: the text stays whole."""
+
     @property
     def text(self) -> str:
         """The accepted reading. Corrections are applied by the renderer, not here."""
@@ -580,6 +589,29 @@ class Zone:
     panel holds six. See `rhythm.frames`. The page's gaps are measured from
     a frame rather than from the Zone's snapped text, which sits inside it.
     """
+
+    within: list[BBox] = field(default_factory=list)
+    """The boxes the page draws round `frame`, outermost first — spec 0028.
+    A box inside a box: c0587's Readers and Billing fields, a box inside
+    each plan's card. With one frame a Zone, the fields' box was the
+    fields' frame, the card closed above them and they were drawn under
+    it. Written only where set, so a page with no box inside a box is
+    written as it was before the field existed."""
+
+    title_lines: int | None = None
+    """How many lines the page prints the Title in, counted from its ink
+    above the Zone's first placed line — spec 0030, step 3. The parser
+    gives a heading's text with no line breaks (c0511's two-line `An
+    Evening of Sibelius & Elgar`), so the render could not hold a Title to
+    its lines. `None` where nobody counted it, or the count was unsure
+    (`parser_first.title_lines`). Written only where set."""
+
+    outlined: bool | None = None
+    """False where the page paints this Zone's own box (`boxed`) and draws
+    no line round it — spec 0028: c0093's black LR-24 box, c0148's beige
+    BILLED TO panel. The box and the space inside it are kept, the line is
+    not. `None` where nobody measured it: drawn as before. Written only
+    where set."""
 
     group: int | None = None
     """The index of the first Zone of the Continuation this one belongs
@@ -902,6 +934,10 @@ class Document:
     furniture: list[Furniture] = field(default_factory=list)
     """Everything the page draws that is not type — spec 0012, G3. Empty
     means nobody read it, and the page draws only what it drew before."""
+    paper: Furniture | None = None
+    """The paper a parsed page is printed on, where it lies on a desk of
+    another colour — spec 0035, step 2, `furniture.paper`: a fill the
+    shape layer draws, and no Zone's. None where the page is its paper."""
 
     def bands(self) -> list[list[Zone]]:
         """Zones grouped into Bands and ordered for rendering."""
@@ -931,6 +967,12 @@ class Document:
         # `Block.read_from` only where it is set, so a page with no line read
         # again is written as it was before the field existed.
         for zone in data["zones"]:
+            if not zone.get("within"):
+                zone.pop("within", None)
+            if zone.get("outlined") is None:
+                zone.pop("outlined", None)
+            if zone.get("title_lines") is None:
+                zone.pop("title_lines", None)
             for block in zone["blocks"] + zone["extra"]:
                 if block.get("read_from") is None:
                     block.pop("read_from", None)
@@ -938,6 +980,9 @@ class Document:
         for region in data["regions"]:
             if not region.get("banded"):
                 region.pop("banded", None)
+        # `Document.paper` likewise (spec 0035).
+        if data.get("paper") is None:
+            data.pop("paper", None)
         _without_unset_spans(data)
         return data
 
@@ -956,7 +1001,8 @@ def _without_unset_spans(data: Any) -> None:
     a Pair, `label`, `value` and `marks`."""
     if isinstance(data, dict):
         if "readings" in data and "state" in data:
-            for name in ("span", "display"):
+            # `Cell.tabs` likewise, spec 0034.
+            for name in ("span", "display", "tabs"):
                 if data.get(name) is None:
                     data.pop(name, None)
             if not data.get("below"):
@@ -1050,6 +1096,8 @@ def _cell(data: dict[str, Any]) -> Cell:
         else (int(data["span"][0]), int(data["span"][1])),
         below=[_cell(line) for line in data.get("below", [])],
         display=data.get("display"),
+        tabs=None if data.get("tabs") is None
+        else tuple((int(at), float(x)) for at, x in data["tabs"]),
     )
 
 
@@ -1106,6 +1154,9 @@ def _zone(data: dict[str, Any]) -> Zone:
         header_fill=_colour(data.get("header_fill")),
         boxed=data.get("boxed", False),
         frame=_bbox(data.get("frame")),
+        within=[BBox(**b) for b in data.get("within", [])],
+        outlined=data.get("outlined"),
+        title_lines=data.get("title_lines"),
         group=data.get("group"),
         align=data.get("align"),
         title_align=data.get("title_align"),
@@ -1166,6 +1217,7 @@ def _decode_document(data: dict[str, Any]) -> Document:
         ],
         separators=[float(y) for y in data.get("separators", [])],
         furniture=[_furniture(f) for f in data.get("furniture", [])],
+        paper=_furniture(data["paper"]) if data.get("paper") else None,
     )
 
 

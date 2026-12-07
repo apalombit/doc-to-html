@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from html.parser import HTMLParser
@@ -358,15 +359,40 @@ class Region:
         return [line for line in (_marked(part) for part in self.content.split("\n")) if line]
 
 
+EMPTY_FENCE = re.compile(r"\s*```[\w-]*\s*```\s*")
+"""The reader's answer for a crop it saw no text in: an empty code block,
+```` ```markdown ```` and nothing inside."""
+
+FENCED = re.compile(r"\s*```[^\s`]*[ \t]*\n(.*?)\n[ \t]*```\s*", re.S)
+"""The reader's answer for a crop of code: its lines between a code
+block's fences, ```` ```python ```` above and ```` ``` ```` below. The
+fences are its markup, not lines the page prints (spec 0030, step 4)."""
+
+PICTURED = {"header": "header_image", "footer": "footer_image"}
+"""The picture label of a page-edge label (`regions_of`)."""
+
+
 def regions_of(raw: Sequence[Mapping[str, Any]]) -> list[Region]:
     """The parser's regions in its reading order, each box on 0-1 of the
     picture. A region with nothing read in it is dropped unless it is a
-    picture, which has no text by nature."""
+    picture, which has no text by nature. **A region of text whose content
+    is an empty code block is a picture** — spec 0027, cause 3: the layout
+    model labelled a logo `header` (c0191) or `paragraph_title` (c0366),
+    the reader saw no text in it, and the fence was drawn as the heading
+    ```` ```markdown ````. It is drawn from its pixels, its page edge kept.
+    A region of text inside a code block's fences keeps its lines, and
+    the fences go (`FENCED`): c0024's three snippets each drew ```` ```c ````
+    above their code and ```` ``` ```` below it."""
     out = []
     for item in sorted(raw, key=lambda r: int(r.get("index", 0))):
         left, top, right, bottom = (float(v) / 1000 for v in item["bbox_2d"])
-        region = Region(int(item.get("index", 0)), str(item.get("label", "text")),
-                        BBox(left, top, right, bottom), str(item.get("content") or ""))
+        label, content = str(item.get("label", "text")), str(item.get("content") or "")
+        if label not in FIGURES and EMPTY_FENCE.fullmatch(content):
+            label = PICTURED.get(label, "image")
+        elif label not in FIGURES and (fenced := FENCED.fullmatch(content)):
+            content = fenced.group(1)
+        region = Region(int(item.get("index", 0)), label, BBox(left, top, right, bottom),
+                        content)
         if region.label in FIGURES or region.content.strip():
             out.append(region)
     return out
@@ -487,6 +513,56 @@ def _rejoined(cells: list[tuple[str, int, int, bool]]) -> None:
             cells[i + 1] = (right[1:].lstrip(), *cells[i + 1][1:])
 
 
+AMOUNT = re.compile(r"[-−(]?[£$€¥]?\s?\d[\d,.]*\)?")
+"""A number as a table's column of amounts prints it: `54.44`,
+`£39,857.00`, `(12.50)`."""
+
+LABELLED = re.compile(r"(?P<label>.*(?:[^\W\d_]|[%)\]:]))\s*(?P<amount>" + AMOUNT.pattern + r")")
+"""A label, then an amount at the end: c0185's `Net total £39,857.00`
+and `VAT at 20% £7,971.40`; the reader may leave out the space."""
+
+
+def _amounts_apart(rows: list[list[tuple[str, int, int, bool]]]) -> None:
+    """A row the reader wrote as one cell across the table, a label then
+    an amount, is two: the label across all but the last column, the
+    amount in the last — spec 0027, cause 7. Only where the last column
+    is the table's amounts: a number in at least half the rows that
+    reach it, and two at least. c0185's `Net total £39,857.00` came as
+    one cell across a five-column schedule whose last column is
+    `AMOUNT (£)`, and was drawn at its left, out of the column the page
+    prints it in. No word is added or lost.
+
+    **The amount prints the column's decimals**, one place at least: a
+    section row `Phase 2` over a column of `1,648.50` stays one cell."""
+    width = max((sum(across for _, _, across, _ in cells) for cells in rows), default=0)
+    if width < 2:
+        return
+    last = [cells[-1][0].strip() for cells in rows
+            if sum(across for _, _, across, _ in cells) == width and cells[-1][2] == 1
+            and len(cells) > 1]
+    numbers = [text for text in last if AMOUNT.fullmatch(text)]
+    if len(numbers) < 2 or 2 * len(numbers) < len(last):
+        return
+    places = Counter(_places(text) for text in numbers).most_common(1)[0][0]
+    if places < 1:
+        return
+    for n, cells in enumerate(rows):
+        if len(cells) != 1 or cells[0][2] != width or cells[0][1] != 1:
+            continue
+        text, down, _, th = cells[0]
+        found = LABELLED.fullmatch(text.strip())
+        if found is None or "\n" in text or _places(found["amount"]) != places:
+            continue
+        rows[n] = [(found["label"].strip(), down, width - 1, th), (found["amount"], down, 1, th)]
+
+
+def _places(amount: str) -> int:
+    """How many decimals an amount prints: `2,630.40` two, `74` none, and
+    `39,857` none, its three digits a thousands' group."""
+    found = re.search(r"[.,](\d+)\)?$", amount)
+    return len(found.group(1)) if found and len(found.group(1)) != 3 else 0
+
+
 def rows_of(content: str) -> list[Row]:
     """A table's rows on the IR's grid: a cell spanning others stands at its
     first slot with its span, and the slots it covers hold empty Cells
@@ -497,6 +573,7 @@ def rows_of(content: str) -> list[Row]:
     parsed.feed(_tags(content))
     for cells in parsed.rows:
         _rejoined(cells)
+    _amounts_apart(parsed.rows)
     grid: dict[tuple[int, int], Cell] = {}
     heads: dict[int, bool] = {}
     for r, cells in enumerate(parsed.rows):
@@ -858,7 +935,6 @@ class _Laid:
         self.runs: dict[tuple[int, int], list[Zone]] = {}
         self.band = 0
         self.lanes: list[Stretch] = []
-        self.regioned: set[int] = set()
 
     def zones_of(self, blocks: Sequence[int]) -> list[Zone]:
         """Today's grouping over a run of parts. A drawn box holding two of
@@ -941,33 +1017,45 @@ class _Laid:
             boxes = [part.box] + [z.bbox for z in held if z.bbox is not None]
             self.lanes.append(Stretch(
                 top=min(b.top for b in boxes), bottom=max(b.bottom for b in boxes),
-                flow=Flow.COLUMNS, splits=tuple(c.box.left for c in part.children[1:]),
+                flow=Flow.COLUMNS,
+                splits=tuple(self.left(c, part.lifted) for c in part.children[1:]),
                 banded=True))
-            self.regioned.add(id(part))
             for child in part.children:
                 self.place(child, free=False)
         else:
             self.row(part.children)
 
-    def frames(self, root: Part, zones: list[Zone]) -> list[BBox | None]:
-        """Each Zone's frame from the skeleton's drawn boxes: the outermost
-        box holding a `columns` Region, which the page's rows draw round it
-        (c0511's ticket, c0514's certificate); else the innermost box
-        holding it (c0093's fieldsets, each one Zone with its legend). A
-        Zone has one frame: a box inside such a box is not drawn."""
-        out: dict[int, BBox] = {}
-        locked: set[int] = set()
+    def left(self, lane: Part, lifted: Sequence[int]) -> float:
+        """Where a lane starts: its blocks' left edge, a block lifted into
+        it across the gutter left out — spec 0028. c0317's closing line,
+        under both columns and read before the right one's last lines,
+        was lifted into the right lane; that lane's left was then the
+        page's margin, every Zone fell in it, and the two columns were
+        drawn one under the other."""
+        if not any(i in lifted for i in lane.blocks):
+            return lane.box.left
+        kept = [self.by_index[i].box.left for i in lane.blocks
+                if i not in lifted and i in self.by_index]
+        return min(kept) if kept else lane.box.left
+
+    def frames(self, root: Part, zones: list[Zone]) -> list[tuple[BBox, ...]]:
+        """Every drawn box of the skeleton's holding each Zone, outermost
+        first — spec 0028. The innermost is the Zone's frame (c0093's
+        fieldsets, each one Zone with its legend), the rest the boxes
+        round it (`Zone.within`): a box round a `columns` Region, which
+        the page's rows draw round it (c0511's ticket, c0514's
+        certificate), and a box inside a card (c0587's fields), each
+        drawn where the page draws it. Until spec 0028 a Zone had one
+        frame, and a box inside another was not drawn, or drawn outside
+        it."""
+        out: dict[int, list[BBox]] = {id(zone): [] for zone in zones}
         for part in root.walk():
             if part.kind != "box" or part.drawn is None:
                 continue
-            outer = any(id(p) in self.regioned for p in part.walk())
             for zone in self.made[id(part)]:
-                if id(zone) in locked:
-                    continue
-                out[id(zone)] = part.drawn
-                if outer:
-                    locked.add(id(zone))
-        return [out.get(id(zone)) for zone in zones]
+                if id(zone) in out:
+                    out[id(zone)].append(part.drawn)
+        return [tuple(out[id(zone)]) for zone in zones]
 
     def stretches(self) -> list[Stretch]:
         """The page cut into stretches: each banded `columns` Region, and
@@ -985,10 +1073,10 @@ class _Laid:
 
 
 def laid_out(raw: Sequence[Mapping[str, Any]], skeleton: Part, source: Source,
-             containers: Sequence[BBox] = ()) -> tuple[Document, list[BBox | None]]:
+             containers: Sequence[BBox] = ()) -> tuple[Document, list[tuple[BBox, ...]]]:
     """The page as the IR, its Zones grouped inside the skeleton's parts and
-    placed where it puts them (`_Laid`); and each Zone's frame from the
-    skeleton's drawn boxes, for the measuring passes to keep."""
+    placed where it puts them (`_Laid`); and the skeleton's drawn boxes
+    round each Zone, outermost first, for the measuring passes to keep."""
     regions = regions_of(raw)
     laid = _Laid(regions, containers, line_height(regions))
     zones = laid.group(skeleton)

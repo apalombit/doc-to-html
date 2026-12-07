@@ -106,6 +106,7 @@ from typing import Any, Sequence
 
 import numpy as np
 
+from .adapter import ENGINE
 from .ir import (BBox, Cell, Document, Furniture, Kind, Look, RowRole, Run, Stroke,
                  Style, Zone)
 from .locate import cells_of
@@ -445,6 +446,25 @@ def _lines(ink: ImageArray) -> list[tuple[int, int]]:
     return out
 
 
+STROKES = frozenset("lI1t")
+"""Tall letters a line's measure cannot stand on — spec 0027, cause 5: an
+`l`, `I` or `1` is a stroke a pixel or two wide, which `type_mask` clears
+as a rule at small sizes, and a `t` stands short of the cap height. c0548's
+`ailleurs.`, the tail of a line cut where the page breaks it, kept only
+its x-height letters and measured 0.6 of the body; c0543's `account)`
+stood on its `t` at 0.63."""
+
+
+def _strokes_only(cell: Cell) -> bool:
+    """Whether a line D2 read holds no tall letter but `STROKES`: its height
+    says nothing of its size, as a line with no tall letter's does not, and
+    it is drawn at its Block's."""
+    if not (cell.readings and cell.readings[0].engine == ENGINE):
+        return False
+    tall = {letter for letter in cell.text if letter in TALL}
+    return bool(tall) and tall <= STROKES
+
+
 def _glyph(ink: ImageArray, text: str, body: float | None = None) -> float | None:
     """The Cell's glyph height in pixels: line by line, from its baseline to
     the top of the letters standing on it, and only where the model's text
@@ -596,7 +616,9 @@ def _two_sizes(ink: ImageArray, text: str,
     else:
         taken = min(range(1, len(words)), key=lambda w: abs(sum(letters[w:]) - count))
         cut, small_text, rest = words[taken][0], text[:words[taken][0]], before
-    if not any(letter in TALL for letter in small_text):
+    if not any(letter in TALL for letter in small_text) or len(rest) < 2:
+        # A part read off one glyph is no size: c0065's `DESMOND R.`, its
+        # `R` counted with the name, left the full stop, drawn at 0.25.
         return None
     if not (_counts_as(count, text[:cut] if after else text[cut:])
             and _counts_as(len(rest), small_text)):
@@ -760,6 +782,31 @@ def _ink(pixels: ImageArray, ground: tuple[int, int, int]) -> tuple[int, int, in
     far = np.abs(flat - np.array(ground)).sum(axis=1)
     core = np.median(flat[far >= np.percentile(far, INK_SHARE)], axis=0)
     return int(core[0]), int(core[1]), int(core[2])
+
+
+PIECE = 0.5
+"""The share of a colour's pixels in a Cell's box its largest piece holds,
+under which the colour is its letters, not its ground (`_around`)."""
+
+
+def _around(pixels: ImageArray, ground: tuple[int, int, int]) -> tuple[int, int, int]:
+    """A Cell's ground: the commonest colour in its box, unless that colour
+    is in pieces — spec 0028. A ground is one piece round the letters, a
+    chip's fill too; the letters are a piece each. Heavy capitals set
+    tight in their box cover more of it than their ground does: c0571's
+    `BLAZE`, white on a dark card, and `STUDIO`, black on a white one,
+    once their boxes no longer took in the icon beside them, were each
+    read as dark type on a chip of their own letters' colour. There the
+    ground is the commonest colour of the box's edge, which runs round
+    the letters."""
+    flat = np.asarray(pixels, dtype=np.int64)
+    same = np.abs(flat - np.array(ground)).sum(axis=2) <= GROUND_SAME
+    count, labels, stats, _ = _cv2().connectedComponentsWithStats(
+        same.astype(np.uint8), connectivity=8)
+    if count <= 2 or stats[1:, 4].max() >= PIECE * same.sum():
+        return ground
+    edge = np.concatenate([flat[0], flat[-1], flat[1:-1, 0], flat[1:-1, -1]])
+    return dominant(edge)
 
 
 def _chip(rgb: ImageArray, box: tuple[int, int, int, int],
@@ -1240,7 +1287,7 @@ def read(image: ImageArray, document: Document, *, photographed: bool = False,
                         min(height, int(np.ceil(box.bottom * height)) + 1))
                 pixels = rgb[spot[1]:spot[3], spot[0]:spot[2]]
                 if pixels.size >= 60:
-                    ground = dominant(pixels)
+                    ground = _around(pixels, dominant(pixels))
                     chip = _chip(rgb, spot, ground, body)
                     if chip is not None and _painted(ground, chip[0], zone, row, style, fills):
                         colours[id(cell)] = (_ink(pixels, ground), None, None)
@@ -1277,7 +1324,7 @@ def read(image: ImageArray, document: Document, *, photographed: bool = False,
                     measured.append((cell, None, None, None))
                     continue
             ink = _own_ink(patch, zoned)
-            glyph = _glyph(ink, cell.text, body)
+            glyph = (None if _strokes_only(cell) else _glyph(ink, cell.text, body))
             if glyph is not None and glyph <= TINY:
                 # A box that does not hold its line: nothing read off it is
                 # the line's — spec 0024, C3.

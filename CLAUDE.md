@@ -1,5 +1,55 @@
 # doc-to-html
 
+## The standard conversion workflow — Alessandro, 2026-12-07
+
+**Every conversion is arm D2, drawn with spec 0035's shapes and spec
+0036's widths. Use this workflow, and only this one, for any conversion,
+redraw or review from now on.** It is the default of both entry points:
+`doc-to-html convert <image> -o <out>` and `tools/batch.py`. Branch
+`layout`, merged to `main` by pull request.
+
+1. **Read.** GLM-OCR parses the page, locally:
+   `python tools/batch.py <label> --pages dev`, or one page with
+   `doc-to-html convert <image> -o <out>`.
+2. **Build and measure.** `parser_first` turns the parser's regions into
+   the IR and measures the looks from the pixels. Since spec 0035 this
+   includes two things.
+   - The finder splits an area of two touching colours into two fills,
+     and takes only a round shape as a disc
+     (`furniture.find(parsed=True)`, step 1).
+   - It finds the paper a page is printed on, where the page lies on a
+     desk of another colour (`furniture.paper`, `Document.paper`, step
+     2's first half).
+3. **Draw.** `render` lays the text out as before. On a parsed page it
+   then draws every fill and frame the page draws, once each, in a
+   layer under the text. Each shape is anchored to the printed lines it
+   holds (`shapes.layer`, `render.SHAPES_JS`, step 1). The paper is
+   drawn by that layer. A part set beside others is as wide as the page
+   draws it, the page's gap after it (`render._band`, spec 0036).
+4. **Check.** The checks read a word's ground as the paint under it in
+   the browser (`projection.paintedUnder`, `groundUnder`, step 0).
+
+None of it has a flag. It is on for every page the parser read
+(`furnish.parsed`) and off for every other. To redraw without the model,
+from the dev pages' recorded regions (keep `debug/runs/E2E-2/`):
+`tools/d2.py <label> --pages dev --regions E2E-2 --jobs 4`. Every change
+from here is measured against a redraw at the commit before it.
+
+**Today's pipeline is not the workflow.** That is `tools/iterate.sh`
+and `--arm today` on either entry point (`orchestrator.convert`). It is
+kept only so the replay of `s14-result/` stays 21 of 21.
+
+**What spec 0035 measured** (its §10), by eye, against `E2E-2`:
+- **The paper**, the 21 pages it is found on: 10 better, 11 the same,
+  none worse.
+- **The layer**, 40 random moved pages: 7 better, 22 the same, 2 mixed,
+  9 worse. Seven of the nine worse are pages where the render sets the
+  text somewhere other than the page does, and the shapes follow the
+  text there.
+- **Spec 0036**, parts at the page's width, 20 random moved pages: 7
+  better, 9 the same, 1 mixed, 3 worse (a part the browser draws wider
+  than the page's now meets its neighbour).
+
 ## Agent skills
 
 ### Issue tracker
@@ -40,10 +90,12 @@ and every call Alessandro has made since is in that file.
 
 Each piece of work gets a spec in `docs/specs/`, one file per piece of work, each
 tracked as a GitHub issue. **Read the spec before the code** — it carries the
-measured numbers and what has already been tried and rejected. **Next,
-decided 2026-11-22: spec 0027, the panel's remaining causes, worst page
-first, each mended on dev first; its prompt is spec 0026's "The prompt
-for the next session".** Spec 0026, `docs/specs/0026-milestone-panel.md`
+measured numbers and what has already been tried and rejected. **The
+latest is spec 0035, `docs/specs/0035-shapes-as-the-page-draws-them.md`,
+shipped 2026-12-06 (`4166104`): its steps 0, 1 and the paper are the
+standard conversion workflow, the section at the top of this file.**
+Specs 0027 to 0034 came before it, each shipped or closed on his word
+(the timeline below). Spec 0026, `docs/specs/0026-milestone-panel.md`
 (issue #49, closed 2026-11-22, branch `milestone`), ran the milestone's
 first half: D2 on the 41 panel pages, 17 better and 10 worse against
 `L5-D2-L3`, kept. Then three causes were mended on dev, and the panel
@@ -109,9 +161,10 @@ GLM-OCR parser-first PoC (P1, done 2026-11-09), local models only.
 phase on D2, our side's faults, is done 2026-11-22 (spec 0024), and
 spec 0025, the page's skeleton first, the same day. The milestone's
 first half, the panel, is done too (spec 0026); the vault is not for
-now. Next is spec 0027, the panel's remaining causes. D2 lives on
-branch `milestone`, cut from `skeleton`, and `main` is fast-forwarded
-to it at each close;
+now. Specs 0027 to 0035 followed, 0028 on to 0035 on branch `layout`,
+cut from `causes`; **since 2026-12-07 the standard conversion workflow
+is the section at the top of this file**, at `4166104` on `layout`.
+`main` was last fast-forwarded at spec 0026's close;
 `scaffold` is retired into `develop`.
 
 ```
@@ -296,7 +349,28 @@ LEVEL-UP    2026-10-24, Alessandro: docs/level-up.md, branch level-up —
                 against L5 17 better, 10 worse, kept; part two,
                 three causes mended on dev; run again, 4 better,
                 1 mixed, none worse; the vault not for now
-              Spec 0027 the panel's remaining causes  NEXT
+              Spec 0027 the panel's remaining causes, #50, branch
+                causes            CLOSED 2026-11-23, no panel run
+              Spec 0028 the whole page's layout first, branch layout,
+                mended on dev, outcome by outcome   2026-11-23 to 11-29
+              Spec 0029 the page's height as a budget  SHIPPED 2026-11-29
+              Spec 0030 each part in the room the page gives it
+                                                   SHIPPED 2026-11-29
+              Spec 0031 tables as the page sets them  SHIPPED 2026-11-30
+              Spec 0032 a cell in its printed lines   SHIPPED 2026-12-01
+              Spec 0033 a stack's digits misread in place
+                                                   SHIPPED 2026-12-01
+              Spec 0034 a line set in its columns     SHIPPED 2026-12-01
+              E2E-2     all 231 dev pages converted end to end at
+                b97acbf, 30 opened by eye: the baseline for 0035
+              Spec 0035 the page's shapes: step 0, step 1 and the
+                paper SHIPPED 2026-12-06 (4166104); the margins and
+                step 3 set aside, his call
+              WORKFLOW  2026-12-07, Alessandro: D2 with spec 0035's
+                shapes is the standard conversion workflow (top of
+                this file), the default of both entry points
+              Spec 0036 a part beside others as wide as the page
+                draws it  SHIPPED 2026-12-07; layout merged by PR
 ```
 
 What each step shipped and measured is in `docs/status.md` and the handover's

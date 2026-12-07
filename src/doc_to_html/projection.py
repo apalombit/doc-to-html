@@ -449,19 +449,74 @@ MEASURE = r"""
               rect: [rect.left, rect.top, rect.left + (once ? size(across, rect.width) : rect.width),
                      rect.top + (once ? size(down || across, rect.height) : rect.height)]};
     };
-    // What a word is drawn on, at its centre: the nearest painted
-    // background, a strip's colour where it covers the word; '' under any
-    // other image (a hatch, a photograph).
-    const paintedUnder = (element, x, y) => {
-      for (let at = element; at; at = at.parentElement) {
-        const style = getComputedStyle(at);
-        const drawn = strip(style, at.getBoundingClientRect());
-        if (drawn === undefined) return '';
-        if (drawn && x >= drawn.rect[0] && x <= drawn.rect[2] && y >= drawn.rect[1] && y <= drawn.rect[3]) {
-          return drawn.colour;
+    // The paint one element puts at a point: a strip's colour where it
+    // covers the point, its background colour, '' for any other image (a
+    // hatch, a photograph, a picture element); null where it paints none.
+    const paintOf = (at, x, y) => {
+      if (/^(img|svg|canvas|video|picture)$/i.test(at.tagName)) return '';
+      const style = getComputedStyle(at);
+      const drawn = strip(style, at.getBoundingClientRect());
+      if (drawn === undefined) return '';
+      if (drawn && x >= drawn.rect[0] && x <= drawn.rect[2] && y >= drawn.rect[1] && y <= drawn.rect[3]) {
+        return drawn.colour;
+      }
+      const colour = style.backgroundColor;
+      if (colour && colour !== 'rgba(0, 0, 0, 0)' && colour !== 'transparent') return colour;
+      return null;
+    };
+    // Every element under a point of the page, topmost first: the browser's
+    // own hit test, so a shape drawn under the text from elsewhere in the
+    // markup counts as much as a parent's background (spec 0035, step 0).
+    // The hit test leaves out a table's rows and row groups, whose fills
+    // paint between a cell and its table: each element is followed by its
+    // ancestors the test left out whose box holds the point. A point below
+    // the window is scrolled to and the page put back; null where the
+    // browser answers nothing.
+    const under = (x, y) => {
+      const scrolled = y < 0 || y >= window.innerHeight
+        ? Math.max(0, Math.floor(y - window.innerHeight / 2)) : 0;
+      if (scrolled) window.scrollTo({left: 0, top: scrolled, behavior: 'instant'});
+      const found = document.elementsFromPoint(x - window.scrollX, y - window.scrollY);
+      if (scrolled) window.scrollTo({left: 0, top: 0, behavior: 'instant'});
+      if (!found.length) return null;
+      const hit = new Set(found);
+      const stack = [];
+      for (const element of found) {
+        stack.push(element);
+        for (let up = element.parentElement; up && !hit.has(up); up = up.parentElement) {
+          const rect = up.getBoundingClientRect();
+          if (x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom) {
+            hit.add(up);
+            stack.push(up);
+          }
         }
-        const colour = style.backgroundColor;
-        if (colour && colour !== 'rgba(0, 0, 0, 0)' && colour !== 'transparent') return colour;
+      }
+      return stack;
+    };
+    // What a word is drawn on, at its centre: the topmost paint under that
+    // point; the nearest painted ancestor where the browser answers nothing.
+    const paintedUnder = (element, x, y) => {
+      const stack = under(x, y) || [];
+      if (!stack.length) {
+        for (let at = element; at; at = at.parentElement) stack.push(at);
+      }
+      for (const at of stack) {
+        const paint = paintOf(at, x, y);
+        if (paint !== null) return paint;
+      }
+      return 'rgb(255, 255, 255)';
+    };
+    // What a box is drawn on, at its centre: the topmost paint beneath the
+    // box itself, so not its own, not its content's and not what lies over it.
+    const groundUnder = (element, rect) => {
+      const x = (rect.left + rect.right) / 2, y = (rect.top + rect.bottom) / 2;
+      const stack = under(x, y);
+      const at = stack ? stack.indexOf(element) : -1;
+      if (at < 0) return groundOf(element.parentElement || document.body);
+      for (const below of stack.slice(at + 1)) {
+        if (element.contains(below)) continue;
+        const paint = paintOf(below, x, y);
+        if (paint !== null) return paint || groundOf(element.parentElement || document.body);
       }
       return 'rgb(255, 255, 255)';
     };
@@ -910,7 +965,7 @@ MEASURE = r"""
       const own = sides(element);
       const framed = own.filter(([width, kind]) => width > 0 && kind !== 'none' && kind !== 'hidden').length >= 3;
       const table = !!(element.closest('table') || element.querySelector('table'));
-      const ground = groundOf(element.parentElement || document.body);
+      const ground = groundUnder(element, rect);
       const drawn = strip(style, rect);
       if (drawn) {
         boxes.push({rect: drawn.rect, fill: drawn.colour, ground, table,

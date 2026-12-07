@@ -111,8 +111,9 @@ class TestTheInkIsTheTypes:
 
 
 def zone(text: str, box: BBox, *, title: str | None = None, band: int = 0,
-         column: int = 0, kind: Kind = Kind.PROSE) -> Zone:
-    placed = cell(text, bbox=BBox(box.left, box.bottom - 0.02, box.right - 0.1, box.bottom))
+         column: int = 0, kind: Kind = Kind.PROSE, engine: str | None = None) -> Zone:
+    where = BBox(box.left, box.bottom - 0.02, box.right - 0.1, box.bottom)
+    placed = cell(text, engine, where) if engine else cell(text, bbox=where)
     return Zone(kind=kind, role=Role.BODY, band=band, column=column, bbox=box,
                 title=title, blocks=[Block(kind="paragraph", lines=[placed])],
                 complete=True)
@@ -170,6 +171,50 @@ class TestWhatDrawsEachRecord:
         anchors = furnish.anchor(document(zones, [down], regions=[region]))
         assert [(lane, item) for _, lane, item in anchors.lanes] == [(1, down)]
 
+    def test_a_rule_down_the_gutter_far_from_the_split_is_the_lanes(self) -> None:
+        # Spec 0028: c0366's divider, in the gutter, 3 hundredths of the
+        # page left of the split where the right lane's type begins.
+        zones = [zone("left", BBox(0.05, 0.1, 0.30, 0.9), engine=ENGINE),
+                 zone("right", BBox(0.42, 0.1, 0.95, 0.9), column=1, engine=ENGINE)]
+        down = rule(0.35, 0.1, 0.351, 0.9)
+        region = Region(top=0.0, bottom=1.0, flow=Flow.COLUMNS, splits=(0.42,))
+        anchors = furnish.anchor(document(zones, [down], regions=[region]))
+        assert [(lane, item) for _, lane, item in anchors.lanes] == [(1, down)]
+
+    def test_a_rule_down_a_rows_gutter_is_drawn_before_the_zone_after_it(self) -> None:
+        # Spec 0028: c0075's heading, three columns of two lines, a rule
+        # between each two, far from the type after it.
+        zones = [zone("Form 2441", BBox(0.05, 0.05, 0.17, 0.07), engine=ENGINE),
+                 zone("Child and Dependent Care", BBox(0.31, 0.05, 0.69, 0.07), column=1),
+                 zone("Department", BBox(0.05, 0.08, 0.19, 0.10), band=1),
+                 zone("Attach to Form 1040", BBox(0.27, 0.08, 0.73, 0.10), band=1,
+                      column=1, engine=ENGINE)]
+        down = rule(0.20, 0.045, 0.201, 0.106)
+        assert furnish.anchor(document(zones, [down])).dividers == {1: down, 3: down}
+
+    def test_a_page_the_parser_did_not_read_keeps_its_rules_as_they_were(self) -> None:
+        # Today's pipeline stays as it is: the dividers are D2's alone.
+        zones = [zone("Form 2441", BBox(0.05, 0.05, 0.17, 0.07)),
+                 zone("Child and Dependent Care", BBox(0.31, 0.05, 0.69, 0.07), column=1),
+                 zone("Department", BBox(0.05, 0.08, 0.19, 0.10), band=1),
+                 zone("Attach to Form 1040", BBox(0.27, 0.08, 0.73, 0.10), band=1, column=1)]
+        assert not furnish.anchor(document(zones, [rule(0.20, 0.045, 0.201, 0.106)])).dividers
+
+    def test_a_rule_through_a_zone_or_beside_one_side_alone_is_no_divider(self) -> None:
+        across = [zone("one", BBox(0.05, 0.05, 0.40, 0.10), engine=ENGINE),
+                  zone("two", BBox(0.30, 0.05, 0.90, 0.10), column=1, engine=ENGINE)]
+        assert not furnish.anchor(document(across, [rule(0.35, 0.04, 0.351, 0.11)])).dividers
+        alone = [zone("one", BBox(0.30, 0.05, 0.90, 0.10), engine=ENGINE)]
+        assert not furnish.anchor(document(alone, [rule(0.15, 0.04, 0.151, 0.11)])).dividers
+
+    def test_two_rules_facing_across_an_empty_strip_are_boxes_sides(self) -> None:
+        # Spec 0028: c0153's C7 and C8 boxes, 18 pixels apart; each inner
+        # side drawn as a divider pressed C8's value under C7's.
+        zones = [zone("$48,200", BBox(0.30, 0.455, 0.48, 0.49), engine=ENGINE),
+                 zone("$12,750", BBox(0.80, 0.455, 0.96, 0.49), column=1, engine=ENGINE)]
+        sides = [rule(0.488, 0.454, 0.49, 0.498), rule(0.51, 0.454, 0.512, 0.498)]
+        assert not furnish.anchor(document(zones, sides)).dividers
+
     def test_nothing_inside_a_figure_and_no_field_line_is_drawn(self) -> None:
         figure = Zone(kind=Kind.FIGURE, bbox=BBox(0.5, 0.5, 0.9, 0.9))
         axis = rule(0.5, 0.88, 0.9, 0.881)
@@ -200,6 +245,16 @@ class TestWhatDrawsEachRecord:
                           thickness=0.006, style="double", color=(138, 109, 47))
         anchors = furnish.anchor(document([zone("x", BBox(0.2, 0.2, 0.8, 0.8))], [frame]))
         assert anchors.page is frame
+
+    def test_a_frame_with_a_zone_outside_it_is_not_the_pages(self) -> None:
+        """Spec 0028, §11, c0066: the form's border, as large as a page's,
+        its letterhead above it — drawn as the page's, it set the page's
+        top margin at the form's top, 145 px below the letterhead."""
+        frame = Furniture(kind="frame", bbox=BBox(0.01, 0.12, 0.99, 0.99),
+                          thickness=0.002, color=(0, 0, 0))
+        zones = [zone("Marrowfield", BBox(0.02, 0.01, 0.50, 0.05)),
+                 zone("x", BBox(0.2, 0.2, 0.8, 0.8), band=1)]
+        assert furnish.anchor(document(zones, [frame])).page is None
 
 
 def body_of(html: str) -> str:
@@ -249,6 +304,29 @@ class TestTheRenderDrawsThem:
         lanes = re.findall(r'class="lane" style="([^"]*)"', html)
         assert "border-left" not in lanes[0]
         assert "border-left:1px solid rgb(20,40,60);padding-left:50px" in lanes[1]
+
+    def test_a_column_rule_to_the_rows_foot_runs_the_rows_height(self) -> None:
+        # Spec 0028: c0486's rule runs down both columns, the right one
+        # shorter; c0063's stops at the charges, above the signatures.
+        region = Region(top=0.0, bottom=1.0, flow=Flow.COLUMNS, splits=(0.5,))
+        for foot, stretched in ((0.9, True), (0.6, False)):
+            zones = [zone("left", BBox(0.05, 0.1, 0.45, 0.9), engine=ENGINE),
+                     zone("right", BBox(0.55, 0.1, 0.95, 0.4), column=1, engine=ENGINE)]
+            html = render(document(zones, [rule(0.499, 0.1, 0.5, foot, thickness=0.001)],
+                                   regions=[region]))
+            lanes = re.findall(r'class="lane" style="([^"]*)"', html)
+            assert ("align-self:stretch" in lanes[1]) is stretched
+
+    def test_a_rows_divider_is_the_zones_left_border_down_the_rows_height(self) -> None:
+        zones = [zone("Department of the Treasury", BBox(0.05, 0.05, 0.17, 0.12), engine=ENGINE),
+                 zone("Child and Dependent Care", BBox(0.31, 0.06, 0.69, 0.08), column=1,
+                      engine=ENGINE)]
+        html = body_of(render(document(zones, [rule(0.20, 0.045, 0.201, 0.125,
+                                                     thickness=0.001)])))
+        (after,) = re.findall(r'<section class="zone[^"]*" style="([^"]*)">'
+                              r'(?:(?!</section>).)*Child', html, flags=re.S)
+        assert "align-self:stretch" in after and "padding-top:10px" in after
+        assert "border-left:1px solid rgb(20,40,60);padding-left:109px" in after
 
     def test_a_dashed_rule_keeps_its_period(self) -> None:
         zones = [zone("one", BBox(0.1, 0.1, 0.9, 0.2)),
@@ -464,3 +542,34 @@ class TestInkAgainstItsLocalGround:
         html = render(self.sidebar(BBox(0.0, 0.0, 0.3, 1.0)))
         assert re.search(r'<section class="[^"]*\bfilled\b', html)
         assert "grounded" not in html[:html.index('id="doc-ir"')].split("<body")[1]
+
+
+class TestALinesOwnInk:
+    """Spec 0028 — `runs`: a found rule is split where its ink breaks, so
+    two lines in line either side of a gutter (c0275's column underlines,
+    c0096's two cards' item rules) do not run across it."""
+
+    GREY = (205, 205, 205)
+
+    def page(self, gap: int) -> tuple[np.ndarray, Furniture]:
+        """A pale grey 2 px rule across 200 px of near-white paper, broken
+        by `gap` px of paper at x 100, found as one line."""
+        plain = np.full((60, 200, 3), 248, np.uint8)
+        plain[30:32, :] = self.GREY
+        plain[30:32, 100:100 + gap] = 248
+        return plain, Furniture(kind="rule", bbox=BBox(0.0, 30 / 60, 1.0, 32 / 60),
+                                color=self.GREY)
+
+    def test_a_line_broken_across_a_gutter_is_two(self) -> None:
+        plain, rule = self.page(12)
+        assert [(round(b.left * 200), round(b.right * 200))
+                for b in furniture.runs(plain, [rule], 8.0)] == [(0, 100), (112, 200)]
+
+    def test_a_faint_column_is_no_break(self) -> None:
+        plain, rule = self.page(2)
+        assert len(furniture.runs(plain, [rule], 8.0)) == 1
+
+    def test_a_dashed_line_is_kept_whole(self) -> None:
+        plain, rule = self.page(12)
+        dashed = Furniture(kind="rule", bbox=rule.bbox, color=self.GREY, style="dashed")
+        assert furniture.runs(plain, [dashed], 8.0) == [rule.bbox]

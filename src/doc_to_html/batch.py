@@ -461,9 +461,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--page-minutes", type=float, default=PAGE_MINUTES,
                         help="stop a page after this long and record it as timed out; 0 for no limit")
     parser.add_argument("--status", action="store_true", help="say where the run is and stop")
-    parser.add_argument("--arm", choices=("today", "d2"), default="today",
-                        help="today's pipeline, or D2: GLM-OCR's pipeline, the adapter, our "
-                             "looks (spec 0023); D2 reads with glm-ocr:latest")
+    parser.add_argument("--arm", choices=("d2", "today"), default="d2",
+                        help="D2, the standard workflow since 2026-12-07: GLM-OCR's pipeline, "
+                             "the adapter, our looks (spec 0023), read with glm-ocr:latest; or "
+                             "today's pipeline, kept for the s14-result replay")
     args = parser.parse_args(argv)
     if args.arm == "d2":
         from .parser_first import MODEL

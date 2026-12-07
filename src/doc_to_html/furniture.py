@@ -180,6 +180,13 @@ spec 0019, C3. Over the twenty-one, `certificate_0021`'s seal covers 0.798
 and the next fill `invoice_0002`'s rounded logo 0.871; every other fill
 0.906 or more."""
 
+ROUND = 1.3
+"""How much longer than wide a disc may be, on a page the parser read
+(spec 0035): a disc is round. Over the dev pages' 32 discs on
+2026-12-06, the round ones run 1.00 to 1.13 (c0514's seal) and the next
+is 1.51, c0407's display letters; c0065's black `PART` bands, white type
+punched out of them, are 18. Today's pipeline does not ask it."""
+
 BARS = 4
 """The fewest parallel lines, each within `BAR_GAP` of the next, that are
 a texture — a barcode's bars — rather than rules: `receipt_0010`'s barcode
@@ -219,13 +226,17 @@ class _Line:
 
 
 def find(image: ImageArray, *, inverted: bool = False,
-         read: ImageArray | None = None) -> list[Furniture]:
+         read: ImageArray | None = None, parsed: bool = False,
+         grounds: Sequence[tuple[int, int, int]] = ()) -> list[Furniture]:
     """Every rule, frame and fill on the page, top to bottom.
 
     `image` is `Rectified.plain`, BGR; `inverted` is `Rectified.inverted`,
     undone so every colour is the page's own. `read` is the equalised
     `Rectified.image`, which says which pixels are type — the same split
-    `style.measure` makes."""
+    `style.measure` makes. `parsed`, for a page the parser read, is spec
+    0035's finder: each fill is one colour (`_one_colour`). Today's
+    pipeline does not set it, and stays as it is. `grounds`, more colours
+    no fill is drawn in: a paper's desk and the paper (`paper`)."""
     pixels = np.asarray(image)
     if pixels.ndim != 3 or pixels.shape[0] < 8 or pixels.shape[1] < 8:
         return []
@@ -237,7 +248,7 @@ def find(image: ImageArray, *, inverted: bool = False,
     thickest = max(2, int(round(THICKEST * unit)))
 
     hatched = _hatched(rgb, unit)
-    fills = _fills(rgb, ground, ink, unit, hatched)
+    fills = _fills(rgb, ground, ink, unit, hatched, split=parsed, grounds=grounds)
     across = [line for line in _lines(rgb, ground, thickest, unit, vertical=False)
               if line.length >= LONG * unit]
     down = _lines(rgb, ground, thickest, unit, vertical=True)
@@ -263,9 +274,63 @@ def find(image: ImageArray, *, inverted: bool = False,
     loose = [line for line in loose if line.vertical or not _in_type(line, bare, unit)]
     found = [_record(line, width, height) for line in loose]
     found += [_frame_record(frame, width, height) for frame in frames]
-    found += [_fill_record(fill, width, height, rgb, ground, unit)
+    found += [_fill_record(fill, width, height, rgb, ground, unit, round_only=parsed)
               for fill in fills + hatched]
     return sorted(found, key=lambda f: (round(f.bbox.top, 4), f.bbox.left))
+
+
+PAPER_HOLDS = 0.5
+"""How much of the ground round the type one paper holds, on a desk of
+another colour — spec 0035, step 2. Over the 23 dev pages whose type
+stands on another colour than the picture's edge (2026-12-06), the
+colour's region holding the most of it holds 0.67 to 0.95 on a paper,
+ticket or card on a desk (c0191, receipt_0010, ticket_0020), and 0.09 and
+0.16 where the type stands on cards of the page's (c0567, c0568)."""
+
+
+def paper(image: ImageArray, *, inverted: bool = False,
+          read: ImageArray | None = None) -> tuple[Furniture, tuple[int, int, int]] | None:
+    """The paper a page is printed on and the desk it lies on, where they
+    are two colours — spec 0035, step 2: a fill record of the paper and
+    the desk's colour, or None where the page is its paper.
+
+    **The page's ground is the paper's: the colour its type stands on
+    most**, the dominant colour of a ring round every line's ink. Where the
+    picture's edge (`style.measure`'s ground) is another, `GROUND_SAME`
+    apart, the paper is the region of the paper's colour holding the most
+    of that ring, where it holds `PAPER_HOLDS` of it. c0191's white paper
+    on a grey desk was drawn grey, each Zone a white box on it, and its
+    header band, touching the desk, was lost with it as one area the size
+    of the page."""
+    from .style import _frame
+    cv2 = _cv2()
+    pixels = np.asarray(image)
+    if pixels.ndim != 3 or pixels.shape[0] < 8 or pixels.shape[1] < 8:
+        return None
+    rgb = np.asarray(255 - pixels if inverted else pixels, dtype=np.int64)[:, :, ::-1]
+    ink = _type(read if read is not None else image)
+    if ink.shape != rgb.shape[:2] or not ink.any():
+        return None
+    side = max(3, int(round(glyph(ink) / 2)) * 2 + 1)
+    ring = (cv2.dilate(ink.astype(np.uint8), np.ones((side, side), np.uint8)) > 0) & ~ink
+    if not ring.any():
+        return None
+    desk = dominant(_frame(rgb))
+    standing = dominant(rgb[ring].reshape(-1, 1, 3).astype(np.uint8))
+    if np.abs(np.array(desk) - np.array(standing)).sum() <= GROUND_SAME:
+        return None
+    same = (np.abs(rgb - np.array(standing)).sum(axis=2) <= GROUND_SAME) | ink
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(same.astype(np.uint8),
+                                                               connectivity=4)
+    held = np.bincount(labels[ring], minlength=count)
+    held[0] = 0
+    best = int(held.argmax())
+    if held[best] < PAPER_HOLDS * ring.sum():
+        return None
+    x, y, w, h, _ = stats[best]
+    height, width = rgb.shape[:2]
+    box = BBox(x / width, y / height, (x + w) / width, (y + h) / height)
+    return Furniture(kind="fill", bbox=box, color=standing), desk
 
 
 def glyph(ink: Any) -> float:
@@ -708,14 +773,18 @@ class _Fill:
 
 
 def _fills(rgb: Any, ground: tuple[int, int, int], ink: Any, unit: float,
-           hatched: list[_Fill]) -> list[_Fill]:
+           hatched: list[_Fill], *, split: bool = False,
+           grounds: Sequence[tuple[int, int, int]] = ()) -> list[_Fill]:
     """Areas of colour off the page's ground, `FILL` glyphs across once type
     is opened away, covering `FILLED` of their box — and not a hatch, nor a
     heavy letter: in the page's ink and no longer than `LETTER` glyphs
-    either way."""
+    either way. With `split`, an area of two colours that touch is two
+    fills (`_one_colour`)."""
     cv2 = _cv2()
     height, width = rgb.shape[:2]
     off = np.abs(rgb - np.array(ground)).sum(axis=2) > GROUND_SAME
+    for other in grounds:
+        off &= np.abs(rgb - np.array(other)).sum(axis=2) > GROUND_SAME
     size = max(3, int(round(unit)))
     solid = cv2.morphologyEx(off.astype(np.uint8), cv2.MORPH_OPEN,
                              np.ones((size, size), np.uint8))
@@ -725,14 +794,26 @@ def _fills(rgb: Any, ground: tuple[int, int, int], ink: Any, unit: float,
     printed = (dominant(rgb[strokes].reshape(-1, 1, 3).astype(np.uint8))
                if strokes.any() else None)
     count, labels, stats, _ = cv2.connectedComponentsWithStats(solid, connectivity=8)
-    found: list[_Fill] = []
+    areas: list[tuple[int, int, int, int, Any]] = []
     for index in range(1, count):
         x, y, w, h, _ = stats[index]
         if w < FILL * unit or h < FILL * unit or w * h > 0.8 * width * height:
             continue
+        part = labels[y:y + h, x:x + w] == index
+        if not split:
+            areas.append((int(x), int(y), int(w), int(h), part))
+            continue
+        for left, top, piece in _one_colour(rgb[y:y + h, x:x + w], part, size,
+                                            max(2, int(round(THICKEST * unit))),
+                                            (FILL * unit) ** 2):
+            down, across = piece.shape
+            if across >= FILL * unit and down >= FILL * unit:
+                areas.append((int(x) + left, int(y) + top, across, down, piece))
+    found: list[_Fill] = []
+    for x, y, w, h, part in areas:
         # Covered by its outline, holes filled: type printed on a fill is
         # not a gap in it.
-        shape = (labels[y:y + h, x:x + w] == index).astype(np.uint8)
+        shape = part.astype(np.uint8)
         outline, _ = cv2.findContours(shape, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         whole = np.zeros_like(shape)
         cv2.drawContours(whole, outline, -1, 1, thickness=-1)
@@ -740,7 +821,7 @@ def _fills(rgb: Any, ground: tuple[int, int, int], ink: Any, unit: float,
             continue
         if any(_inside(x, y, x + w, y + h, hatch) for hatch in hatched):
             continue
-        inside = rgb[y:y + h, x:x + w][labels[y:y + h, x:x + w] == index]
+        inside = rgb[y:y + h, x:x + w][part]
         colour = dominant(inside.reshape(-1, 1, 3).astype(np.uint8))
         if (printed is not None and max(w, h) <= LETTER * unit
                 and np.abs(np.array(colour) - np.array(printed)).sum() <= GROUND_SAME):
@@ -748,6 +829,84 @@ def _fills(rgb: Any, ground: tuple[int, int, int], ink: Any, unit: float,
         found.append(_Fill(int(x), int(y), int(x + w), int(y + h), colour,
                            cover=float(whole.sum()) / (w * h)))
     return found
+
+
+PIECES = 8
+"""The most colours one area is split into (`_one_colour`)."""
+
+
+def _one_colour(window: Any, part: Any, size: int, thickest: int,
+                least: float) -> list[tuple[int, int, Any]]:
+    """An area of off-ground pixels as fills of one colour each — spec
+    0035, step 1. The area's colours are found in turn, each the dominant
+    colour of what the ones before it did not hold within `GROUND_SAME`,
+    while what is left covers `least` pixels. A colour is a fill's where
+    its pixels survive the opening the area did — not a rule's, an edge's
+    or type's — and its fill takes them, then grows `EDGE` glyphs over the
+    area's pixels no fill took: its resampled edge. **A fill is solid both
+    ways**: its holes filled — the type printed on it, never another fill
+    — it keeps what is more than a rule's thickest (`thickest`) across and
+    down, so a rule drawn on from its edge is not it. Each piece with its
+    offset in `window` and its mask, cut to its own box.
+
+    **Split only where it is clean**: every piece `least` pixels large
+    covers `FILLED` of its box. Otherwise, and where one colour covers
+    `FILLED` of the area, the area is one fill, as before. c0191's navy
+    Earnings band and the grey row of column heads printed on the table
+    under it touch, and were one area, measured navy: drawn as the page's
+    shape, it covered the heads. c0112's navy band under its grey Totals
+    row is joined to its page frame, whose navy sides run up beside the
+    row: they are rules, and not the band."""
+    cv2 = _cv2()
+    whole = [(0, 0, part)]
+    colour = dominant(window[part].reshape(-1, 1, 3).astype(np.uint8))
+    near = part & (np.abs(window - np.array(colour)).sum(axis=2) <= GROUND_SAME)
+    if near.sum() >= FILLED * part.sum():
+        return whole
+    colours = [colour]
+    rest = part & ~near
+    while len(colours) < PIECES and rest.sum() >= least:
+        colour = dominant(window[rest].reshape(-1, 1, 3).astype(np.uint8))
+        colours.append(colour)
+        rest &= np.abs(window - np.array(colour)).sum(axis=2) > GROUND_SAME
+    kernel = np.ones((size, size), np.uint8)
+    labels = np.zeros(part.shape, np.int32)
+    pieces = 0
+    for colour in colours:
+        near = part & (labels == 0) & (np.abs(window - np.array(colour)).sum(axis=2)
+                                        <= GROUND_SAME)
+        if not cv2.morphologyEx(near.astype(np.uint8), cv2.MORPH_OPEN, kernel).any():
+            continue
+        pieces += 1
+        labels[near] = pieces
+    if pieces < 2:
+        return whole
+    step = np.ones((3, 3), np.uint8)
+    for _ in range(max(2, int(round(EDGE * size)))):
+        free = part & (labels == 0)
+        for number in range(1, pieces + 1):
+            grown = (cv2.dilate((labels == number).astype(np.uint8), step) > 0) & free
+            labels[grown] = number
+            free &= ~grown
+    across = np.ones((1, thickest + 1), np.uint8)
+    down = np.ones((thickest + 1, 1), np.uint8)
+    out: list[tuple[int, int, Any]] = []
+    for number in range(1, pieces + 1):
+        mine = (labels == number).astype(np.uint8)
+        outline, _ = cv2.findContours(mine, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        held = np.zeros_like(mine)
+        cv2.drawContours(held, outline, -1, 1, thickness=-1)
+        held[(labels > 0) & (labels != number)] = 0
+        solid = (cv2.morphologyEx(held, cv2.MORPH_OPEN, across)
+                 & cv2.morphologyEx(held, cv2.MORPH_OPEN, down))
+        count, found, stats, _ = cv2.connectedComponentsWithStats(solid, connectivity=8)
+        for index in range(1, count):
+            x, y, w, h, area = stats[index]
+            piece = found[y:y + h, x:x + w] == index
+            if area >= least and area < FILLED * w * h:
+                return whole
+            out.append((int(x), int(y), piece))
+    return out
 
 
 def _inside(left: int, top: int, right: int, bottom: int, fill: _Fill) -> bool:
@@ -804,7 +963,8 @@ def _hatched(rgb: Any, unit: float) -> list[_Fill]:
 
 
 def _fill_record(fill: _Fill, width: int, height: int, rgb: Any,
-                 ground: tuple[int, int, int], unit: float) -> Furniture:
+                 ground: tuple[int, int, int], unit: float, *,
+                 round_only: bool = False) -> Furniture:
     box = BBox(fill.left / width, fill.top / height, fill.right / width,
                fill.bottom / height)
     if fill.second is not None:
@@ -812,7 +972,9 @@ def _fill_record(fill: _Fill, width: int, height: int, rgb: Any,
                          second=fill.second,
                          period=None if fill.period is None else fill.period / width,
                          angle=fill.angle)
-    if abs(fill.cover - math.pi / 4) > DISC:
+    across, down = fill.right - fill.left, fill.bottom - fill.top
+    if abs(fill.cover - math.pi / 4) > DISC or (
+            round_only and max(across, down) > ROUND * max(1, min(across, down))):
         return Furniture(kind="fill", bbox=box, color=fill.color)
     ring = _ring(rgb, ground, fill, unit)
     return Furniture(kind="fill", bbox=box, color=fill.color, disc=True,
@@ -864,6 +1026,70 @@ def _ring(rgb: Any, ground: tuple[int, int, int], fill: _Fill,
     band = (past >= ring) & (past < end) & off
     colour = dominant(pixels[band].reshape(-1, 1, 3).astype(np.uint8))
     return float(ring), float(end - ring), colour
+
+
+RUN_GAP = 0.5
+"""The widest break, in glyphs, inside one stretch of a line's ink
+(`runs`): a resampled line's faint column, never a gutter, which is wider
+than the space between two words."""
+
+
+def runs(image: ImageArray, rules: Sequence[Furniture], unit: float, *,
+         inverted: bool = False) -> list[BBox]:
+    """Each solid rule's stretches of its own ink, a dashed or dotted one
+    whole — spec 0028. `find` joins pieces of one line up to `JOIN` glyphs
+    apart, as a resampled page's tilt steps a line across rows; two lines
+    in line either side of a gutter are joined the same way: c0275's
+    underlines of ATTENDANCE and BUSINESS, one over each column, and
+    c0096's two cards' item rules, found as single lines across the page.
+    A column, or row, of the rule's box holds its ink where a pixel in it
+    is within `SAME` twice of its colour and stands `OFF` the pixels
+    beside the line on one side at least: a faint rule (c0096's, grey on
+    near-white) is near its ground's colour too. A stretch ends at a break
+    wider than `RUN_GAP` glyphs. `image` is `Rectified.plain`; `unit` the
+    glyph."""
+    pixels = np.asarray(image)
+    if pixels.ndim != 3:
+        return [rule.bbox for rule in rules]
+    rgb = np.asarray(255 - pixels if inverted else pixels, dtype=np.int64)[:, :, ::-1]
+    height, width = rgb.shape[:2]
+    gap = max(1, int(round(RUN_GAP * unit)))
+    out: list[BBox] = []
+    for rule in rules:
+        b = rule.bbox
+        if rule.style != "solid":
+            out.append(b)
+            continue
+        x0, x1 = int(b.left * width), max(int(b.left * width) + 1, int(np.ceil(b.right * width)))
+        y0, y1 = int(b.top * height), max(int(b.top * height) + 1, int(np.ceil(b.bottom * height)))
+        down = (y1 - y0) > (x1 - x0)
+        if down:
+            # Columns of the page, read as rows of a horizontal rule.
+            view = rgb.transpose(1, 0, 2)
+            x0, x1, y0, y1 = y0, y1, x0, x1
+        else:
+            view = rgb
+        x0, x1 = max(0, x0), min(view.shape[1], x1)
+        band = view[max(0, y0 - 1):y1 + 1, x0:x1]
+        apart = np.abs(band - np.array(rule.color)).sum(axis=2)
+        line = np.take_along_axis(band, apart.argmin(axis=0)[None, :, None], axis=0)[0]
+        sides = [side for side in (view[max(0, y0 - 3):max(0, y0 - 1), x0:x1],
+                                   view[y1 + 1:y1 + 3, x0:x1]) if side.shape[0]]
+        off = np.zeros(x1 - x0, bool) if sides else np.ones(x1 - x0, bool)
+        for side in sides:
+            off |= np.abs(side - line[None]).sum(axis=2).min(axis=0) > OFF
+        held = (apart.min(axis=0) <= 2 * SAME) & off
+        origin, size = x0, (height if down else width)
+        inked = np.flatnonzero(held)
+        if not inked.size:
+            continue
+        breaks = np.flatnonzero(np.diff(inked) > gap + 1)
+        starts = [int(inked[0])] + [int(inked[n + 1]) for n in breaks]
+        ends = [int(inked[n]) + 1 for n in breaks] + [int(inked[-1]) + 1]
+        for first, end in zip(starts, ends):
+            lo, hi = (origin + first) / size, (origin + end) / size
+            out.append(BBox(b.left, lo, b.right, hi) if down else BBox(lo, b.top, hi, b.bottom))
+    return out
 
 
 def mask(furniture: Sequence[Furniture], shape: tuple[int, ...]) -> Any:
